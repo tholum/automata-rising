@@ -329,6 +329,10 @@ async fn handler(
 async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> {
     let ip = client(peer.ip(), req.headers());
     let path = req.uri().path().to_owned();
+    if path == "/healthz" && ip.is_loopback() && peer.ip().is_loopback() {
+        app.lock().unwrap().db.query_row("select 1", [], |_| Ok(()))?;
+        return Ok(Json(ok()).into_response());
+    }
     let method = req.method().as_str().to_owned();
     let api = path.strip_prefix("/api/v1/");
     let parts: Vec<_> = api.unwrap_or("").split('/').collect();

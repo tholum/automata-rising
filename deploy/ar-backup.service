@@ -1,0 +1,17 @@
+[Unit]
+Description=Online backup of the AutomataRising database
+
+[Service]
+Type=oneshot
+User=automata
+Group=automata
+UMask=0077
+ExecStart=/bin/bash /opt/automatarising/current/deploy/backup.sh
+ProtectHome=yes
+ProtectSystem=strict
+StateDirectory=automatarising
+StateDirectoryMode=0750
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+Nice=15

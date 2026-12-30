@@ -1,0 +1,19 @@
+[Unit]
+Description=Load AutomataRising web blocks into nftables
+After=nftables.service
+ConditionPathExists=/var/lib/automatarising/blocks
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/automatarising.env
+ExecStart=/usr/bin/python3 -I /opt/automatarising/current/deploy/load-blocks.py
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the AutomataRising CIDR export
+
+[Path]
+PathChanged=/var/lib/automatarising/blocks
+Unit=ar-blocks.service
+
+[Install]
+WantedBy=multi-user.target
