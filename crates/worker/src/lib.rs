@@ -94,8 +94,11 @@ impl Seat {
             }
             self.controls.push(order.clone());
         }
-        if matches!(order, Order::Build { .. }) {
-            self.controls.retain(|o| !matches!(o, Order::Mine { .. }));
+        if let Order::Build { unit, .. } = order {
+            self.controls.retain(|o| {
+                !matches!(o, Order::Mine { .. })
+                    && !unit.is_some_and(|id| ids(o).unwrap().contains(&id))
+            });
         }
         false
     }
@@ -185,12 +188,15 @@ impl Seat {
                     body: views::render(level, v, self.radius),
                 })?;
             }
-            // Once a unit has gone idle it can receive the same command again.
+            // Reissuing an attack after one member arrives resets paths for
+            // the rest of the group. Mining and repair can need a fresh job.
             self.controls.retain(|o| {
                 ids(o).unwrap().iter().all(|id| {
-                    v.units
-                        .iter()
-                        .any(|u| u.id == *id && u.state.as_deref() != Some("idle"))
+                    v.units.iter().any(|u| {
+                        u.id == *id
+                            && (matches!(o, Order::Attack { .. } | Order::Move { .. })
+                                || u.state.as_deref() != Some("idle"))
+                    })
                 })
             });
         }

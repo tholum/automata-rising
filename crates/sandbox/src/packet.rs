@@ -28,6 +28,7 @@ pub fn encode(view: &View, groups: &[GroupOrder], memo: Option<&str>) -> (Vec<u8
     ]);
     p.0.resize(32 * 4, 0);
     let mut counts = [0f32; 13];
+    p.set(28, groups.len() as f32);
     p.mark(5);
     for v in &view.players {
         p.push(&[v.alive as u8 as f32, v.points as f32, v.base_x, v.base_y]);
@@ -49,6 +50,13 @@ pub fn encode(view: &View, groups: &[GroupOrder], memo: Option<&str>) -> (Vec<u8
                 Some("repair") => 8,
                 _ => 0,
             };
+            // Before the tinker reaches a site it is not yet a building.
+            if i == 0 && state == 7 {
+                p.set(27, 1.);
+            }
+            if i == 0 && state == 1 && u.kind == UnitKind::Tinker {
+                p.set(29, 1.);
+            }
             p.push(&[
                 u.id as f32,
                 u.owner as f32,

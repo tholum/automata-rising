@@ -132,10 +132,10 @@
       const i=kinds.indexOf(k);
       return this._a[i<0 ? 20+lookup(buildings,k) : 14+i];
     }
-    mine(ore) { send({do:"mine", units:[], ore:id(ore)}); }
+    mine(ore) { if (this._a[29]) send({do:"mine", units:[], ore:id(ore)}); }
     build(kind,n=1,p) {
       if (typeof n==="object") { p=n; n=1; }
-      if (this._a[20+lookup(buildings,kind)]<n)
+      if (this._a[20+lookup(buildings,kind)]<n && !this._a[27])
         send({do:"build",kind,...(p && point(p))});
     }
     train(kind,n=1,producer) {
@@ -158,6 +158,7 @@
       return null;
     }
     obey(name,list) {
+      if (!this._a[28]) return false;
       let used=false;
       for (const o of this.telegrams) {
         if (name && name!==o.group) continue;
@@ -179,5 +180,8 @@
       return used;
     }
   }
-  return (think,buf,extra) => think(new Game(buf,extra));
+  return (think,buf,extra) => {
+    const result=think(new Game(buf,extra));
+    if (result instanceof Promise) throw TypeError("think(g) must be synchronous");
+  };
 })

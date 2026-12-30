@@ -1,4 +1,4 @@
-// Two production lines and a single early push.
+// Open with two production lines. Send a wave as soon as it's ready.
 function think(g) {
   if (g.tick % 5) return;
   g.mine();
@@ -6,7 +6,11 @@ function think(g) {
   g.train("tinker", 9);
   if (g.steamFree <= 3 && g.steamCap < 60)
     g.build("boiler", 1 + (g.steamCap - 10) / 8);
-  if (g.time > 40 && g.count("barracks") < 2) g.build("barracks", 2);
-  if (g.brass >= 50 && g.steamFree > 0) g.train("rifleman", 50);
-  if (g.time >= 75) g.group("army").attack(g.weakestEnemy());
+  if (g.map.map === "foundry") g.build("pump");
+  if (g.time > 40) g.build("barracks", 2);
+  if (g.steamFree > 0) {
+    if (g.aether >= 20) g.train("furnace", 12);
+    else if (g.brass >= 50) g.train("rifleman", 40);
+  }
+  if (g.time >= 70) g.group("army").attack(g.weakestEnemy());
 }
