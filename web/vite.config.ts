@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
-const apiTarget = process.env.AR_API_URL || 'http://127.0.0.1:8080';
+const apiTarget = process.env.AR_API_URL || 'http://127.0.0.1:8787';
 
 export default defineConfig({
   base: '/',

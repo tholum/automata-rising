@@ -16,6 +16,7 @@ import { clear, el } from './ui';
 
 const app = document.getElementById('app')!;
 
+const inviteOnlyEl = el('div', { class: 'invite-only-bar hidden', role: 'status' }, 'Invite only right now — use an invite link or enter an invite key on Account to play.');
 const announcementEl = el('div', { class: 'announcement-bar hidden', role: 'status' });
 const navLinksWrap = el('nav', { class: 'nav-links', 'aria-label': 'Primary navigation' });
 const mobileMenuBtn = el(
@@ -47,7 +48,7 @@ const headerEl = el(
 
 const mainEl = el('main', { id: 'main-content', class: 'site-main' });
 
-app.append(announcementEl, headerEl, mainEl);
+app.append(inviteOnlyEl, announcementEl, headerEl, mainEl);
 
 const NAV_ITEMS: Array<{ href: string; label: string; page: RouteMatch['page'] }> = [
   { href: '/arena', label: 'Arena', page: 'arena' },
@@ -83,11 +84,24 @@ function updateAnnouncement(text?: string | null): void {
   }
 }
 
+function updateInviteOnlyBanner(signupMode?: string, play?: string): void {
+  const show = play === 'invited' || signupMode === 'invite';
+  inviteOnlyEl.classList.toggle('hidden', !show);
+}
+
 window.addEventListener('ar:announcement', (ev: Event) => {
   updateAnnouncement((ev as CustomEvent<string>).detail);
 });
 
-void api.status().then((s) => updateAnnouncement(s.announcement)).catch(() => {});
+window.addEventListener('ar:site-status', (ev: Event) => {
+  const d = (ev as CustomEvent<{ signup_mode?: string; play?: string }>).detail;
+  updateInviteOnlyBanner(d?.signup_mode, d?.play);
+});
+
+void api.status().then((s) => {
+  updateAnnouncement(s.announcement);
+  updateInviteOnlyBanner(s.signup_mode, s.play);
+}).catch(() => {});
 
 let currentDispose: (() => void) | null = null;
 let mountSeq = 0;

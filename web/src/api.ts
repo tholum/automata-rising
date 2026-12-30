@@ -13,6 +13,7 @@ import type {
   Game,
   LogEntry,
   PowChallenge,
+  RedeemInviteResponse,
   ReplayHeader,
   ScriptDetail,
   ScriptMeta,
@@ -161,6 +162,9 @@ export const api = {
 
   rotateKey: () => request<{ key: string }>('/me/rotate-key', { method: 'POST' }),
 
+  redeemInvite: (key: string) =>
+    request<RedeemInviteResponse>('/me/invite', { method: 'POST', body: { key } }),
+
   deleteMe: () => request<unknown>('/me', { method: 'DELETE' }),
 
   account: (name: string) =>
@@ -219,7 +223,7 @@ export const api = {
   testScript: (body: { source: string; vs?: string[]; map?: string; seed?: number }) =>
     request<TestResponse>('/test', { method: 'POST', body }),
 
-  matchMeta: (id: string) => request<Game>(`/matches/${encodeURIComponent(id)}`, { auth: false }),
+  matchMeta: (id: string) => request<Game>(`/matches/${encodeURIComponent(id)}`),
 
   matchLogs: (id: string) =>
     request<{ logs: LogEntry[] }>(`/matches/${encodeURIComponent(id)}/logs`),
@@ -231,7 +235,10 @@ export const api = {
 
   // Replay JSONL (handles browser-decompressed text or raw gzip stream)
   async fetchReplay(matchId: string): Promise<{ header: ReplayHeader; frames: Frame[]; rawConfigJson?: string }> {
-    const res = await fetch(`/api/v1/matches/${encodeURIComponent(matchId)}/replay`);
+    const headers: Record<string, string> = {};
+    const key = getApiKey();
+    if (key) headers['Authorization'] = `Bearer ${key}`;
+    const res = await fetch(`/api/v1/matches/${encodeURIComponent(matchId)}/replay`, { headers });
     if (!res.ok) {
       throw new ApiError(res.status, `http_${res.status}`, `Replay unavailable (${res.status})`);
     }
@@ -290,6 +297,7 @@ export const api = {
       expires_at?: number | null;
       priority?: boolean;
       code?: string;
+      game_id?: string;
     }) => request<AdminInvite>('/admin/invites', { method: 'POST', body, auth: false, admin: true }),
 
     deleteInvite: (code: string) =>

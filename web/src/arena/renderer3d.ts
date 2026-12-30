@@ -66,31 +66,31 @@ function makeFloorTexture(mapKind: string): THREE.CanvasTexture {
 
   const grad = ctx.createRadialGradient(256, 256, 18, 256, 256, 256);
   if (mapKind === 'causeway') {
-    grad.addColorStop(0, '#322a22');
-    grad.addColorStop(0.65, '#221c17');
-    grad.addColorStop(1, '#15110e');
+    grad.addColorStop(0, '#504538');
+    grad.addColorStop(0.65, '#3b3228');
+    grad.addColorStop(1, '#27201a');
   } else if (mapKind === 'gearworks') {
-    grad.addColorStop(0, '#342c24');
-    grad.addColorStop(0.65, '#251e18');
-    grad.addColorStop(1, '#17120e');
+    grad.addColorStop(0, '#52473a');
+    grad.addColorStop(0.65, '#3d342a');
+    grad.addColorStop(1, '#29221b');
   } else {
-    grad.addColorStop(0, '#362c22');
-    grad.addColorStop(0.65, '#241d16');
-    grad.addColorStop(1, '#16120e');
+    grad.addColorStop(0, '#56493a');
+    grad.addColorStop(0.65, '#40352a');
+    grad.addColorStop(1, '#2a221b');
   }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle industrial plates & brass survey rings
-  ctx.strokeStyle = 'rgba(214, 166, 82, 0.13)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(232, 186, 102, 0.24)';
+  ctx.lineWidth = 2;
   for (const r of [64, 128, 192, 236]) {
     ctx.beginPath();
     ctx.arc(256, 256, r, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.strokeStyle = 'rgba(255, 224, 160, 0.05)';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255, 224, 160, 0.1)';
+  ctx.lineWidth = 1.2;
   for (let i = 0; i < 16; i++) {
     const a = (i * Math.PI * 2) / 16;
     ctx.beginPath();
@@ -102,7 +102,7 @@ function makeFloorTexture(mapKind: string): THREE.CanvasTexture {
   for (let i = 0; i < 1200; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,220,160,0.03)' : 'rgba(0,0,0,0.06)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,232,186,0.05)' : 'rgba(0,0,0,0.07)';
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -113,32 +113,32 @@ function makeFloorTexture(mapKind: string): THREE.CanvasTexture {
 
 function makeNameBannerSprite(text: string, hexColor: string): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
+  canvas.width = 320;
+  canvas.height = 80;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'rgba(18, 14, 11, 0.85)';
+  ctx.fillStyle = 'rgba(14, 11, 8, 0.92)';
   ctx.strokeStyle = hexColor;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.roundRect(6, 10, 244, 44, 10);
+  ctx.roundRect(6, 10, 308, 60, 12);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = hexColor;
-  ctx.fillRect(14, 18, 8, 28);
+  ctx.fillRect(18, 22, 10, 36);
 
-  ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
-  ctx.fillStyle = '#f5ebd8';
+  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = '#fff5e4';
   ctx.textBaseline = 'middle';
-  const clipped = text.length > 16 ? `${text.slice(0, 15)}…` : text;
-  ctx.fillText(clipped, 32, 33);
+  const clipped = text.length > 15 ? `${text.slice(0, 14)}…` : text;
+  ctx.fillText(clipped, 40, 41);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(6.8, 1.7, 1);
-  sprite.position.set(0, 6.2, 0);
+  sprite.scale.set(9.4, 2.35, 1);
+  sprite.position.set(0, 7.1, 0);
   return sprite;
 }
 
@@ -201,6 +201,7 @@ export class Renderer3D implements ArenaRenderer {
   private fxGroup = new THREE.Group();
 
   private unitMeshes!: Record<UnitKind, UnitMeshPair>;
+  private unitBaseRingMesh!: THREE.InstancedMesh;
   private hpBgMesh!: THREE.InstancedMesh;
   private hpFillMesh!: THREE.InstancedMesh;
   private shellMesh!: THREE.InstancedMesh;
@@ -231,37 +232,41 @@ export class Renderer3D implements ArenaRenderer {
   private upVec = new THREE.Vector3(0, 1, 0);
 
   // Shared materials
-  private brassMat = new THREE.MeshStandardMaterial({ color: 0xc99642, metalness: 0.72, roughness: 0.34 });
-  private darkIronMat = new THREE.MeshStandardMaterial({ color: 0x3b332d, metalness: 0.62, roughness: 0.52 });
-  private teamBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.35, roughness: 0.42 });
-  private emberMat = new THREE.MeshStandardMaterial({ color: 0xff7b29, emissive: 0xff5a12, emissiveIntensity: 1.6, roughness: 0.3 });
-  private aetherMat = new THREE.MeshStandardMaterial({ color: 0x4df2df, emissive: 0x20ccb8, emissiveIntensity: 1.3, roughness: 0.25 });
+  private brassMat = new THREE.MeshStandardMaterial({ color: 0xe0ad54, metalness: 0.65, roughness: 0.3 });
+  private darkIronMat = new THREE.MeshStandardMaterial({ color: 0x564b42, metalness: 0.55, roughness: 0.45 });
+  private teamBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.25, roughness: 0.38 });
+  private emberMat = new THREE.MeshStandardMaterial({ color: 0xff8a36, emissive: 0xff6218, emissiveIntensity: 1.8, roughness: 0.28 });
+  private aetherMat = new THREE.MeshStandardMaterial({ color: 0x5cf7e6, emissive: 0x24d6c2, emissiveIntensity: 1.4, roughness: 0.22 });
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.28;
     this.renderer.domElement.className = 'arena-canvas';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d0a08);
-    this.scene.fog = new THREE.FogExp2(0x0d0a08, 0.0042);
+    this.scene.background = new THREE.Color(0x14100c);
+    this.scene.fog = new THREE.FogExp2(0x14100c, 0.0024);
 
-    this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 1, 400);
+    this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 1, 400);
 
-    // Warm steampunk key light + cool sky fill + subtle ember rim
-    const hemi = new THREE.HemisphereLight(0xffead0, 0x2b221b, 0.95);
+    // Brighter steampunk lighting + strong rim light for crisp unit readability
+    const hemi = new THREE.HemisphereLight(0xfff2dc, 0x4b3f33, 1.45);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xffdfa8, 1.55);
-    key.position.set(42, 68, 35);
+    const key = new THREE.DirectionalLight(0xffe6ba, 1.95);
+    key.position.set(42, 72, 36);
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0x52b8c7, 0.55);
-    rim.position.set(-48, 28, -42);
+    const rim = new THREE.DirectionalLight(0x7ad7e8, 0.95);
+    rim.position.set(-50, 34, -44);
     this.scene.add(rim);
+
+    const warmBack = new THREE.DirectionalLight(0xffb066, 0.55);
+    warmBack.position.set(24, 22, -55);
+    this.scene.add(warmBack);
 
     this.scene.add(this.mapGroup);
     this.scene.add(this.buildingGroup);
@@ -367,6 +372,18 @@ export class Renderer3D implements ArenaRenderer {
       gyro: makePair(gyroBody, gyroTeam, { geo: gyroRotor, mat: this.brassMat }),
     };
 
+    // High-contrast ground base ring under every unit so silhouettes read sharply from afar
+    const unitRingGeo = new THREE.RingGeometry(0.68, 0.95, 16);
+    unitRingGeo.rotateX(-Math.PI / 2);
+    this.unitBaseRingMesh = new THREE.InstancedMesh(
+      unitRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+      480
+    );
+    this.unitBaseRingMesh.count = 0;
+    this.unitBaseRingMesh.frustumCulled = false;
+    this.scene.add(this.unitBaseRingMesh);
+
     // Instanced floating unit health bars (only rendered when hp < max_hp)
     const barGeo = new THREE.PlaneGeometry(1.45, 0.22);
     this.hpBgMesh = new THREE.InstancedMesh(
@@ -424,10 +441,10 @@ export class Renderer3D implements ArenaRenderer {
     this.boomMesh.count = 0;
     this.boomMesh.frustumCulled = false;
 
-    // Steam & aether puffs
+    // Delicate wispy steam particles tightly above smokestacks (never stray blobs)
     this.steamMesh = new THREE.InstancedMesh(
-      new THREE.IcosahedronGeometry(0.45, 0),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32 }),
+      new THREE.SphereGeometry(0.28, 7, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false }),
       MAX_STEAM_PUFFS
     );
     this.steamMesh.count = 0;
@@ -907,6 +924,8 @@ export class Renderer3D implements ArenaRenderer {
       tinker: 0, rifleman: 0, furnace: 0, tank: 0, walker: 0, gyro: 0,
     };
     let hpCount = 0;
+    let ringCount = 0;
+    const UNIT_SCALE = 1.5;
 
     for (const u of state.units) {
       const idx = counts[u.kind];
@@ -918,49 +937,63 @@ export class Renderer3D implements ArenaRenderer {
       const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
       const dir = prev ? lerpAngle(prev.dir, u.dir, alpha) : u.dir;
 
-      const alt = u.kind === 'gyro' ? 2.9 + Math.sin(this.time * 5 + u.id) * 0.22 : 0;
+      const alt = u.kind === 'gyro' ? 3.4 + Math.sin(this.time * 5 + u.id) * 0.2 : 0;
       const pair = this.unitMeshes[u.kind];
       const pal = seatPalette(u.owner);
 
       this.dummy.position.set(x, alt, -y);
       this.dummy.rotation.set(0, dir, 0);
-      this.dummy.scale.set(1, 1, 1);
+      this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
       this.dummy.updateMatrix();
       pair.body.setMatrixAt(idx, this.dummy.matrix);
       pair.team.setMatrixAt(idx, this.dummy.matrix);
       this.tmpColor.setHex(pal.hexNum);
       pair.team.setColorAt(idx, this.tmpColor);
 
+      // Crisp team-coloured ground outline ring under every unit
+      if (ringCount < 480) {
+        const ringScale = u.kind === 'tank' || u.kind === 'walker' ? 1.55 : u.kind === 'furnace' ? 1.3 : 1.05;
+        this.dummy.position.set(x, 0.08, -y);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.set(ringScale, 1, ringScale);
+        this.dummy.updateMatrix();
+        this.unitBaseRingMesh.setMatrixAt(ringCount, this.dummy.matrix);
+        this.unitBaseRingMesh.setColorAt(ringCount, this.tmpColor);
+        ringCount++;
+      }
+
       if (u.kind === 'gyro' && pair.extra) {
         const eIdx = extraCounts.gyro++;
+        this.dummy.position.set(x, alt, -y);
         this.dummy.rotation.set(0, this.time * 18 + u.id, 0);
+        this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
         this.dummy.updateMatrix();
         pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
       } else if (u.kind === 'furnace' && pair.extra) {
         const eIdx = extraCounts.furnace++;
-        const pulse = 0.92 + 0.14 * Math.sin(this.time * 8 + u.id);
-        this.dummy.position.set(x + Math.cos(dir) * 0.28, 0.56, -(y + Math.sin(dir) * 0.28));
+        const pulse = (0.92 + 0.14 * Math.sin(this.time * 8 + u.id)) * UNIT_SCALE;
+        this.dummy.position.set(x + Math.cos(dir) * 0.42, 0.84, -(y + Math.sin(dir) * 0.42));
         this.dummy.scale.set(pulse, pulse, pulse);
         this.dummy.updateMatrix();
         pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
       } else if (u.kind === 'tinker' && u.carrying && pair.extra) {
         const eIdx = extraCounts.tinker++;
-        this.dummy.position.set(x + Math.cos(dir) * 0.35, 0.72, -(y + Math.sin(dir) * 0.35));
-        this.dummy.scale.set(1, 1, 1);
+        this.dummy.position.set(x + Math.cos(dir) * 0.5, 1.05, -(y + Math.sin(dir) * 0.5));
+        this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
         this.dummy.updateMatrix();
         pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
       }
 
       if (u.hp < u.max_hp && hpCount < 480) {
         const frac = Math.max(0.04, u.hp / u.max_hp);
-        const hy = u.kind === 'gyro' ? alt + 1.1 : 1.95;
+        const hy = u.kind === 'gyro' ? alt + 1.4 : 2.55;
         this.dummy.position.set(x, hy, -y);
         this.dummy.quaternion.copy(this.camera.quaternion);
-        this.dummy.scale.set(1, 1, 1);
+        this.dummy.scale.set(1.2, 1.2, 1);
         this.dummy.updateMatrix();
         this.hpBgMesh.setMatrixAt(hpCount, this.dummy.matrix);
 
-        this.dummy.scale.set(frac, 1, 1);
+        this.dummy.scale.set(1.2 * frac, 1.2, 1);
         this.dummy.updateMatrix();
         this.hpFillMesh.setMatrixAt(hpCount, this.dummy.matrix);
         this.tmpColor.setHex(frac > 0.35 ? pal.hexNum : 0xe6553b);
@@ -981,6 +1014,10 @@ export class Renderer3D implements ArenaRenderer {
         pair.extra.instanceMatrix.needsUpdate = true;
       }
     }
+
+    this.unitBaseRingMesh.count = ringCount;
+    this.unitBaseRingMesh.instanceMatrix.needsUpdate = true;
+    if (this.unitBaseRingMesh.instanceColor) this.unitBaseRingMesh.instanceColor.needsUpdate = true;
 
     this.hpBgMesh.count = hpCount;
     this.hpFillMesh.count = hpCount;
@@ -1080,22 +1117,22 @@ export class Renderer3D implements ArenaRenderer {
 
   private updateSteam(state: RenderState, dtSec: number): void {
     this.steamTimer += dtSec;
-    if (this.steamTimer > 0.14 && this.steamPuffs.length < MAX_STEAM_PUFFS) {
+    if (this.steamTimer > 0.22 && this.steamPuffs.length < 40) {
       this.steamTimer = 0;
       const emitters = state.buildings.filter(
-        (b) => b.built >= 1 && (b.kind === 'boiler' || b.kind === 'works' || b.kind === 'citadel' || b.kind === 'pump')
+        (b) => b.built >= 1 && (b.kind === 'boiler' || b.kind === 'works' || b.kind === 'pump')
       );
       if (emitters.length > 0) {
         const pick = emitters[Math.floor(Math.random() * emitters.length)];
         this.steamPuffs.push({
-          x: pick.x + (Math.random() - 0.5) * 0.8,
-          y: pick.kind === 'citadel' ? 3.5 : 2.3,
-          z: -pick.y + (Math.random() - 0.5) * 0.8,
-          vx: (Math.random() - 0.5) * 0.4,
-          vy: 1.4 + Math.random() * 0.8,
-          vz: (Math.random() - 0.5) * 0.4,
+          x: pick.x + (Math.random() - 0.5) * 0.25,
+          y: pick.kind === 'works' ? 3.5 : 2.7,
+          z: -pick.y + (Math.random() - 0.5) * 0.25,
+          vx: (Math.random() - 0.5) * 0.12,
+          vy: 1.0 + Math.random() * 0.4,
+          vz: (Math.random() - 0.5) * 0.12,
           age: 0,
-          ttl: 1.8,
+          ttl: 0.95,
           isAether: pick.kind === 'pump',
         });
       }
@@ -1112,13 +1149,14 @@ export class Renderer3D implements ArenaRenderer {
       alive.push(p);
       if (sIdx >= MAX_STEAM_PUFFS) continue;
       const t = p.age / p.ttl;
-      const sc = 0.5 + t * 1.4;
+      // Smooth rise and vanish (scale tapers cleanly to 0 so no stray floating blobs)
+      const sc = Math.sin(t * Math.PI) * 0.95;
       this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.rotation.set(t * 2, t * 1.5, 0);
-      this.dummy.scale.set(sc, sc * 0.8, sc);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(sc, sc * 0.75, sc);
       this.dummy.updateMatrix();
       this.steamMesh.setMatrixAt(sIdx, this.dummy.matrix);
-      this.tmpColor.setHex(p.isAether ? 0x62f7e6 : 0xd8cec0);
+      this.tmpColor.setHex(p.isAether ? 0x62f7e6 : 0xe8dfd1);
       this.steamMesh.setColorAt(sIdx, this.tmpColor);
       sIdx++;
     }

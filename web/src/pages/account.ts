@@ -28,7 +28,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
     body
   );
 
-  function showOneTimeKeyVault(key: string, accountName: string, wasRotated = false): void {
+  function showOneTimeKeyVault(key: string, accountName: string, wasRotated = false, gameId?: string | null): void {
     clear(body);
     const rememberBox = el('input', { type: 'checkbox' }) as HTMLInputElement;
     // Key held in memory until user explicitly ticks localStorage persistence.
@@ -54,6 +54,9 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
           { class: 'text-warn' },
           'Copy this private key to a safe place now. It is shown only once and cannot be retrieved if lost.'
         ),
+        gameId
+          ? el('p', { class: 'text-good' }, `Your invite is tied to lobby game ${gameId}.`)
+          : null,
         el(
           'div',
           { class: 'copy-row' },
@@ -76,12 +79,19 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         ),
         el(
           'div',
-          { class: 'row-gap' },
+          { class: 'row-gap wrap' },
           el(
             'button',
             { type: 'button', class: 'btn btn-secondary', onClick: () => void renderSignedIn() },
             'Continue to Account'
           ),
+          gameId
+            ? el(
+                'button',
+                { type: 'button', class: 'btn btn-primary', onClick: () => navigate('/lobby') },
+                'Go to Lobby'
+              )
+            : null,
           el(
             'button',
             { type: 'button', class: 'btn btn-ghost', onClick: () => navigate('/lab') },
@@ -213,7 +223,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         );
         powBox.classList.add('hidden');
         const res = await doSignup(pow);
-        showOneTimeKeyVault(res.key, res.account.name, false);
+        showOneTimeKeyVault(res.key, res.account.name, false, res.game_id);
       };
 
       try {
@@ -222,7 +232,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         } else {
           try {
             const res = await doSignup();
-            showOneTimeKeyVault(res.key, res.account.name, false);
+            showOneTimeKeyVault(res.key, res.account.name, false, res.game_id);
           } catch (err) {
             if (err instanceof ApiError && (err.code.includes('pow') || err.message.toLowerCase().includes('pow') || err.message.toLowerCase().includes('proof'))) {
               await solveAndSignup();
@@ -341,7 +351,8 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
           { class: 'row-gap-xs' },
           el('h2', null, me.name),
           el('span', { class: 'badge badge-class' }, me.class || 'script'),
-          me.priority ? el('span', { class: 'badge badge-accent' }, `Priority ${me.priority}`) : null
+          me.priority ? el('span', { class: 'badge badge-accent' }, 'Priority') : null,
+          me.invited ? el('span', { class: 'badge badge-open' }, 'Invited') : null
         ),
         el(
           'button',
@@ -378,6 +389,63 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         toast('Profile updated', 'success');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Update failed', 'error');
+      }
+    });
+
+    // Have an invite key? (POST /api/v1/me/invite)
+    const inviteKeyIn = el('input', {
+      type: 'text',
+      class: 'input mono',
+      value: prefillInvite ?? '',
+      placeholder: 'Enter invite key (e.g. FOUNDERS26)',
+    }) as HTMLInputElement;
+    const inviteResultEl = el('div', { class: 'muted-xs' });
+    const redeemForm = el(
+      'form',
+      { class: 'card stack-sm' },
+      el('h2', null, 'Have an invite key?'),
+      el(
+        'p',
+        { class: 'muted-sm' },
+        me.invited
+          ? 'Your account is already invited. You can still enter another invite key to join a game-specific invite.'
+          : 'Redeem an invite key to play during invite-only sessions and unlock priority placement.'
+      ),
+      el(
+        'div',
+        { class: 'row-gap' },
+        inviteKeyIn,
+        el('button', { type: 'submit', class: 'btn btn-primary btn-sm' }, 'Redeem key')
+      ),
+      inviteResultEl
+    );
+
+    redeemForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const k = inviteKeyIn.value.trim();
+      if (!k) return;
+      try {
+        const res = await api.redeemInvite(k);
+        toast('Invite key redeemed!', 'success');
+        clear(inviteResultEl);
+        inviteResultEl.appendChild(el('span', { class: 'text-good' }, 'Invite applied to your account.'));
+        if (res.game_id) {
+          inviteResultEl.appendChild(
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-xs btn-secondary',
+                style: { marginLeft: '8px' },
+                onClick: () => navigate('/lobby'),
+              },
+              `Open game ${res.game_id}`
+            )
+          );
+        }
+        void renderSignedIn();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Could not redeem invite key', 'error');
       }
     });
 
@@ -477,7 +545,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
       )
     );
 
-    body.append(profileForm, noteCard, dangerCard);
+    body.append(profileForm, redeemForm, noteCard, dangerCard);
   }
 
   if (getApiKey()) {

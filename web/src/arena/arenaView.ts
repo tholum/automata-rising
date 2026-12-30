@@ -1,6 +1,6 @@
 // Complete Arena spectator & replay controller (reusable full-screen or embedded on Home/Lab).
 
-import { api } from '../api';
+import { api, getApiKey } from '../api';
 import { createEmblemSvg, seatPalette } from '../palette';
 import { navigate } from '../router';
 import { createSimFromConfig, createSimFromSnapshot, type SimHandle } from '../sim/bridge';
@@ -236,7 +236,6 @@ export class ArenaView {
     }
 
     const topBar = el('div', { class: 'arena-topbar' }, topLeft, topRight);
-    this.root.appendChild(topBar);
 
     // Demo match quick-switcher (only in full-screen demo mode)
     if (!this.embedded && this.source.kind === 'demo') {
@@ -262,21 +261,43 @@ export class ArenaView {
       this.demoControlsEl = el(
         'div',
         { class: 'arena-demo-bar' },
-        el('span', { class: 'muted-xs' }, 'Browser Demo:'),
+        el('span', { class: 'muted-xs' }, 'Demo:'),
         mapSel,
         plySel,
-        el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: launchDemo }, 'New battle')
+        el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: launchDemo }, 'New')
       );
-      this.root.appendChild(this.demoControlsEl);
     }
 
-    // Scoreboard (left side)
+    // Scoreboard (left side) + mobile toggle button so mobile never overlaps
     this.scoreboardEl = el('aside', { class: 'arena-scoreboard', 'aria-label': 'Players scoreboard' });
-    this.root.appendChild(this.scoreboardEl);
+    const sbToggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-xs btn-secondary sb-mobile-toggle',
+        'aria-expanded': 'false',
+        onClick: () => {
+          const open = this.root.classList.toggle('sb-open');
+          sbToggleBtn.setAttribute('aria-expanded', String(open));
+          sbToggleBtn.textContent = open ? 'Hide scores' : 'Scores';
+        },
+      },
+      'Scores'
+    );
 
     // Knockout & event feed (top right)
     this.feedEl = el('div', { class: 'arena-feed', 'aria-live': 'polite' });
-    this.root.appendChild(this.feedEl);
+
+    const leftStack = el(
+      'div',
+      { class: 'arena-left-col' },
+      this.demoControlsEl ?? null,
+      !this.embedded ? sbToggleBtn : null,
+      this.scoreboardEl
+    );
+    const middleRow = el('div', { class: 'arena-mid-row' }, leftStack, this.feedEl);
+    const topHudOverlay = el('div', { class: 'arena-hud-top' }, topBar, middleRow);
+    this.root.appendChild(topHudOverlay);
 
     // Dramatic KNOCKOUT overlay banner
     this.koBannerEl = el('div', { class: 'ko-banner hidden', role: 'status', 'aria-live': 'assertive' });
@@ -533,7 +554,8 @@ export class ArenaView {
 
     const url = api.watchWsUrl(matchId);
     let opened = false;
-    const ws = new WebSocket(url);
+    const key = getApiKey();
+    const ws = key ? new WebSocket(url, [key]) : new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {

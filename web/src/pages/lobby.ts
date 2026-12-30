@@ -12,7 +12,9 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
   let games: Game[] = [];
   let me: Account | null = null;
   let myScripts: ScriptMeta[] = [];
+  let playMode: 'open' | 'invited' = 'open';
 
+  const playNoticeEl = el('div', { class: 'notice-bar hidden' });
   const listWrap = el('div', { class: 'stack-sm' }, el('p', { class: 'muted-sm' }, 'Loading lobby…'));
   const tabBtns: Record<'open' | 'running' | 'finished', HTMLButtonElement> = {} as never;
 
@@ -83,6 +85,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
       ),
       refreshBtn
     ),
+    playNoticeEl,
     listWrap
   );
 
@@ -453,12 +456,33 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
     });
   }
 
+  function renderPlayNotice(): void {
+    clear(playNoticeEl);
+    if (playMode === 'invited') {
+      playNoticeEl.classList.remove('hidden');
+      playNoticeEl.append(
+        el(
+          'span',
+          null,
+          'Play is currently invited-only — enter an invite key on your Account page or join via an invite link to play.'
+        ),
+        el(
+          'button',
+          { type: 'button', class: 'btn btn-sm btn-primary', onClick: () => navigate('/account') },
+          'Enter invite key'
+        )
+      );
+    } else {
+      playNoticeEl.classList.add('hidden');
+    }
+  }
+
   async function loadData(): Promise<void> {
-    const tasks: Array<Promise<unknown>> = [api.games()];
+    const tasks: Array<Promise<unknown>> = [api.games(), api.status()];
     if (getApiKey()) {
       tasks.push(api.me(), api.scripts());
     }
-    const [gamesRes, meRes, scriptsRes] = await Promise.allSettled(tasks);
+    const [gamesRes, statusRes, meRes, scriptsRes] = await Promise.allSettled(tasks);
     if (disposed) return;
 
     if (gamesRes.status === 'fulfilled') {
@@ -466,11 +490,16 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
     } else {
       games = [];
     }
+    if (statusRes.status === 'fulfilled') {
+      const st = statusRes.value as { play?: 'open' | 'invited' };
+      playMode = st.play === 'invited' ? 'invited' : 'open';
+    }
     me = meRes && meRes.status === 'fulfilled' ? (meRes.value as Account) : null;
     myScripts =
       scriptsRes && scriptsRes.status === 'fulfilled'
         ? ((scriptsRes.value as { scripts: ScriptMeta[] }).scripts ?? [])
         : [];
+    renderPlayNotice();
     renderList();
   }
 

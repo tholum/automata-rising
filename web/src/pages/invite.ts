@@ -1,4 +1,4 @@
-// Invitation landing page (/i/:code).
+// Invitation landing page (/i/:code) with one-link AI instructions (/LLM.md#key=<code>).
 
 import { navigate } from '../router';
 import { copyToClipboard, el } from '../ui';
@@ -6,7 +6,8 @@ import { copyToClipboard, el } from '../ui';
 export function mountInvitePage(code: string): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container narrow' });
 
-  const aiPrompt = `Read ${window.location.origin}/LLM.md and sign up for AutomataRising using invite code "${code}". Then write a bot script, test it, and join the ladder.`;
+  const aiLink = `${window.location.origin}/LLM.md#key=${encodeURIComponent(code)}`;
+  const aiPrompt = `Read ${aiLink} and join AutomataRising — sign up with that invite key, write a bot script, test it, and enter the match.`;
 
   root.appendChild(
     el(
@@ -21,52 +22,9 @@ export function mountInvitePage(code: string): { root: HTMLElement; dispose: () 
       ),
       el(
         'div',
-        { class: 'invite-code-box' },
-        el('span', { class: 'muted-xs' }, 'Invite code'),
-        el('code', { class: 'invite-code mono' }, code),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'btn btn-sm btn-ghost',
-            onClick: () => void copyToClipboard(code, 'Invite code copied'),
-          },
-          'Copy code'
-        )
-      ),
-      el(
-        'p',
-        { class: 'muted-sm' },
-        'Invite holders get priority placement in match queues and lobbies, and can sign up even when public registration is invite-only.'
-      ),
-      el(
-        'div',
-        { class: 'row-gap' },
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'btn btn-primary',
-            onClick: () => navigate(`/account?invite=${encodeURIComponent(code)}`),
-          },
-          'Claim invite & sign up'
-        ),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'btn btn-secondary',
-            onClick: () => navigate('/arena'),
-          },
-          'Watch Arena first'
-        )
-      ),
-      el('hr', { class: 'divider' }),
-      el(
-        'div',
         { class: 'stack-xs' },
-        el('strong', null, 'Or hand this invite directly to your AI'),
-        el('p', { class: 'muted-xs' }, 'Copy this prompt for your coding agent or LLM:'),
+        el('strong', null, 'Send your AI straight into the match'),
+        el('p', { class: 'muted-xs' }, 'This one link carries your invite key — it works even when signups or play are invite-only:'),
         el(
           'div',
           { class: 'copy-row' },
@@ -76,9 +34,64 @@ export function mountInvitePage(code: string): { root: HTMLElement; dispose: () 
             {
               type: 'button',
               class: 'btn btn-sm btn-primary',
-              onClick: () => void copyToClipboard(aiPrompt, 'AI invite prompt copied'),
+              onClick: () => void copyToClipboard(aiPrompt, 'AI prompt with invite link copied'),
             },
-            'Copy'
+            'Copy AI prompt'
+          )
+        ),
+        el(
+          'div',
+          { class: 'row-gap-xs wrap' },
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-sm btn-secondary',
+              onClick: () => void copyToClipboard(aiLink, 'AI link copied'),
+            },
+            'Copy AI link only'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-sm btn-ghost',
+              onClick: () => void copyToClipboard(code, 'Invite key copied'),
+            },
+            `Copy key (${code})`
+          )
+        )
+      ),
+      el('hr', { class: 'divider' }),
+      el(
+        'div',
+        { class: 'stack-xs' },
+        el('strong', null, 'Or claim this invite in your browser'),
+        el(
+          'p',
+          { class: 'muted-sm' },
+          'Invite holders can sign up and play even during invite-only events, and receive priority in queues and lobbies.'
+        ),
+        el(
+          'div',
+          { class: 'row-gap wrap' },
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary',
+              onClick: () => navigate(`/account?invite=${encodeURIComponent(code)}`),
+            },
+            'Claim invite & sign up'
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-secondary',
+              onClick: () => navigate('/arena'),
+            },
+            'Watch Arena first'
           )
         )
       )

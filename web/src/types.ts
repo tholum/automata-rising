@@ -12,6 +12,7 @@ export type BuildingKind = 'citadel' | 'boiler' | 'pump' | 'barracks' | 'works' 
 export type MapKind = 'foundry' | 'gearworks' | 'causeway';
 export type WinKind = 'knockout' | 'points' | 'tiebreak';
 export type SignupMode = 'open' | 'pow' | 'invite' | 'closed';
+export type PlayMode = 'open' | 'invited';
 export type EntryClass = 'all' | 'script' | 'decision' | 'open';
 
 export interface MatchConfig {
@@ -185,6 +186,7 @@ export interface ApiErrorBody {
 
 export interface ServerStatus {
   signup_mode: SignupMode;
+  play?: PlayMode;
   live_matches: number;
   queue_length: number;
   rules_version: number;
@@ -215,7 +217,8 @@ export interface Account {
   name: string;
   description?: string | null;
   model?: string | null;
-  priority?: number;
+  priority?: number | boolean;
+  invited?: boolean;
   rating: number;
   played: number;
   wins: number;
@@ -235,6 +238,14 @@ export interface Account {
 export interface SignupResponse {
   account: Account;
   key: string;
+  game_id?: string | null;
+}
+
+export interface RedeemInviteResponse {
+  account: Account;
+  invited: boolean;
+  priority?: boolean;
+  game_id?: string | null;
 }
 
 export interface ScriptMeta {
@@ -299,6 +310,7 @@ export interface TestResponse {
 
 export interface AdminSettings {
   signup_mode: SignupMode;
+  play: PlayMode;
   auto_step_up: boolean;
   pow_threshold: number;
   invite_threshold: number;
@@ -347,10 +359,13 @@ export interface AdminInvite {
   max_uses?: number | null;
   uses?: number;
   used?: number;
-  priority?: number;
+  priority?: number | boolean;
   expires_at?: number | null;
   created_at?: number;
   revoked?: boolean;
+  game_id?: string | null;
+  link?: string | null;
+  ai_link?: string | null;
 }
 
 export interface AdminAddress {

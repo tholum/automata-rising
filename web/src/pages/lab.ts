@@ -6,40 +6,25 @@ import { navigate } from '../router';
 import type { ScriptMeta, TestResponse } from '../types';
 import { clear, el, showDialog, toast } from '../ui';
 
-const STARTER_SCRIPT = `// AutomataRising starter bot
-// Read /LLM.md for the full scripting API.
+const STARTER_SCRIPT = `// AutomataRising starter bot — read /LLM.md for the full scripting API.
 function think(g) {
-  const orders = [];
-  const idleTinkers = g.units
-    .filter((u) => u.kind === 'tinker' && u.state === 'idle')
-    .map((u) => u.id);
-
-  if (idleTinkers.length > 0) {
-    orders.push({ do: 'mine', units: idleTinkers });
+  if (g.tick % 5) return;
+  g.mine();
+  if (g.steamFree <= 3 && g.steamCap < 60) {
+    g.build("boiler", 1 + (g.steamCap - 10) / 8);
   }
-
-  const hasBarracks = g.buildings.some((b) => b.kind === 'barracks');
-  if (!hasBarracks && g.brass >= 120) {
-    orders.push({ do: 'build', kind: 'barracks' });
+  g.train("tinker", 10);
+  g.build("barracks");
+  g.build("pump");
+  if (g.time > 60 && !g.count("works")) {
+    g.build("works");
   }
-
-  if (g.steam_cap - g.steam_used <= 2 && g.brass >= 90) {
-    orders.push({ do: 'build', kind: 'boiler' });
+  if (g.steamFree > 0) {
+    if (g.count("works") && g.aether >= 60) g.train("tank", 6);
+    else if (g.aether >= 20) g.train("furnace", 5);
+    else g.train("rifleman", 16);
   }
-
-  if (hasBarracks && g.brass >= 60 && g.steam_used < g.steam_cap) {
-    orders.push({ do: 'train', kind: 'rifleman', count: 1 });
-  }
-
-  const army = g.units
-    .filter((u) => u.kind !== 'tinker')
-    .map((u) => u.id);
-
-  if (army.length >= 6) {
-    orders.push({ do: 'attack', units: army, x: 0, y: 0 });
-  }
-
-  return orders;
+  g.group("army").attack(g.nearestRelayNotMine() || g.weakestEnemy());
 }
 `;
 

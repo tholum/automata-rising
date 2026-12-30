@@ -15,6 +15,7 @@ import type {
   AdminSettings,
   DryRunResponse,
   Game,
+  PlayMode,
   SignupMode,
 } from '../types';
 import {
@@ -30,10 +31,15 @@ import {
 type AdminTab = 'overview' | 'invites' | 'accounts' | 'addresses' | 'games' | 'audit' | 'settings';
 
 const SIGNUP_MODES: Array<{ mode: SignupMode; label: string; desc: string }> = [
-  { mode: 'open', label: 'Open', desc: 'Anyone can sign up freely' },
-  { mode: 'pow', label: 'PoW', desc: 'Require SHA-256 proof of work' },
-  { mode: 'invite', label: 'Invite Only', desc: 'Require valid invite code' },
-  { mode: 'closed', label: 'Closed', desc: 'Pause all new signups' },
+  { mode: 'open', label: 'Open', desc: 'Anyone can register a new account' },
+  { mode: 'pow', label: 'PoW', desc: 'New signups must solve SHA-256 PoW' },
+  { mode: 'invite', label: 'Invite Only', desc: 'New signups require a valid invite key' },
+  { mode: 'closed', label: 'Closed', desc: 'No new signups accepted at all' },
+];
+
+const PLAY_MODES: Array<{ mode: PlayMode; label: string; desc: string }> = [
+  { mode: 'open', label: 'Everyone', desc: 'Any account can join lobbies, queue, and play matches' },
+  { mode: 'invited', label: 'Invited only', desc: 'Only accounts with an invite key can play matches' },
 ];
 
 export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
@@ -45,6 +51,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
   let overview: AdminOverview = {};
   let settings: AdminSettings = {
     signup_mode: 'open',
+    play: 'open',
     auto_step_up: true,
     pow_threshold: 20,
     invite_threshold: 60,
@@ -196,7 +203,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
         el(
           'p',
           { class: 'muted-sm' },
-          `Mode: ${settings.signup_mode.toUpperCase()} · ${settings.participants_only ? 'Participants Only ON' : 'Public Access'} · Live matches: ${overview.live_matches ?? 0}`
+          `Signup: ${settings.signup_mode.toUpperCase()} · Play: ${settings.play === 'invited' ? 'INVITED ONLY' : 'EVERYONE'} · ${settings.participants_only ? 'Participants Only ON' : 'Public Access'} · Live matches: ${overview.live_matches ?? 0}`
         )
       ),
       el(
@@ -343,19 +350,106 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       overview.signups_24h ?? accounts.filter((a) => (a.created_at ?? 0) >= nowSec - 86400).length;
     const totalAccounts = overview.accounts ?? overview.accounts_total ?? accounts.length;
     const totalBlocks = overview.blocks ?? overview.active_blocks ?? blocks.length;
+    const invitedCount = accounts.filter((a) => Boolean(a.invited) || Boolean(a.priority)).length;
+    const activeGamesCount = games.filter((g) => g.status === 'open' || g.status === 'queued' || g.status === 'running').length;
+    const inviteOnlyOn = settings.signup_mode === 'invite' && settings.play === 'invited';
+
+    const notifySiteStatus = () => {
+      window.dispatchEvent(
+        new CustomEvent('ar:site-status', {
+          detail: { signup_mode: settings.signup_mode, play: settings.play },
+        })
+      );
+    };
+
+    // Master "Invite only" switch card at top of Overview
+    const inviteSwitchBtn = el(
+      'button',
+      {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': String(inviteOnlyOn),
+        class: `switch-pill${inviteOnlyOn ? ' switch-pill-on' : ''}`,
+        onClick: async () => {
+          const next = !inviteOnlyOn;
+          try {
+            const updated = await api.admin.putSettings({
+              signup_mode: next ? 'invite' : 'open',
+              play: next ? 'invited' : 'open',
+            });
+            settings = { ...settings, ...updated };
+            notifySiteStatus();
+            toast(
+              next ? 'Invite-only mode enabled (signup: invite, play: invited)' : 'Public open mode restored (signup: open, play: open)',
+              'success'
+            );
+            renderShell();
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'Could not toggle invite-only mode', 'error');
+          }
+        },
+      },
+      el('span', { class: 'switch-knob' }),
+      el('span', { class: 'switch-label' }, inviteOnlyOn ? 'Invite only: ON' : 'Invite only: OFF')
+    );
+
+    const inviteMasterCard = el(
+      'section',
+      { class: `card invite-master-card${inviteOnlyOn ? ' invite-master-on' : ''}` },
+      el(
+        'div',
+        { class: 'invite-master-row' },
+        el(
+          'div',
+          { class: 'stack-xs' },
+          el('h2', null, 'Invite-Only Mode'),
+          el(
+            'p',
+            { class: 'muted-sm' },
+            inviteOnlyOn
+              ? 'On: new signups require an invite key and only invited accounts can play.'
+              : 'Off: open registration and anyone can play. Flip on to lock the arena to invited bots in one click.'
+          ),
+          el(
+            'div',
+            { class: 'row-gap wrap muted-xs' },
+            el('span', null, el('strong', { class: 'mono' }, String(invitedCount)), ' invited account(s)'),
+            el('span', null, '·'),
+            el('span', null, el('strong', { class: 'mono' }, String(activeGamesCount)), ' open/running game(s) affected')
+          )
+        ),
+        el(
+          'div',
+          { class: 'row-gap wrap' },
+          inviteSwitchBtn,
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary btn-sm',
+              onClick: () => {
+                activeTab = 'invites';
+                renderShell();
+              },
+            },
+            'Create invite'
+          )
+        )
+      )
+    );
 
     const kpis = el(
       'div',
       { class: 'kpi-grid' },
       el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Total Accounts'), el('strong', { class: 'kpi-val mono' }, String(totalAccounts))),
+      el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Invited Accounts'), el('strong', { class: 'kpi-val mono' }, String(invitedCount))),
       el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Signups (24h)'), el('strong', { class: 'kpi-val mono' }, String(signups24h))),
       el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Live Matches'), el('strong', { class: 'kpi-val mono' }, String(overview.live_matches ?? 0))),
-      el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Queue'), el('strong', { class: 'kpi-val mono' }, String(overview.queue_length ?? 0))),
       el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Active Blocks'), el('strong', { class: 'kpi-val mono' }, String(totalBlocks))),
       el('div', { class: 'card kpi-box' }, el('span', { class: 'kpi-label' }, 'Addresses Seen'), el('strong', { class: 'kpi-val mono' }, String(addresses.length)))
     );
 
-    // One-click signup mode switcher
+    // Advanced: separate Signup Mode and Who Can Play switches
     const modeRow = el(
       'div',
       { class: 'mode-grid' },
@@ -369,6 +463,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
               try {
                 const updated = await api.admin.putSettings({ signup_mode: m.mode });
                 settings = { ...settings, ...updated };
+                notifySiteStatus();
                 toast(`Signup mode set to ${m.label}`, 'success');
                 renderShell();
               } catch (err) {
@@ -382,7 +477,58 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       )
     );
 
-    // Participants-only quick switch + Ladder toggle
+    const playRow = el(
+      'div',
+      { class: 'mode-grid-2' },
+      ...PLAY_MODES.map((pm) =>
+        el(
+          'button',
+          {
+            type: 'button',
+            class: `mode-card${settings.play === pm.mode ? ' mode-card-active' : ''}`,
+            onClick: async () => {
+              try {
+                const updated = await api.admin.putSettings({ play: pm.mode });
+                settings = { ...settings, ...updated };
+                notifySiteStatus();
+                toast(`Who can play set to ${pm.label}`, 'success');
+                renderShell();
+              } catch (err) {
+                toast(err instanceof Error ? err.message : 'Failed to update play setting', 'error');
+              }
+            },
+          },
+          el('strong', null, pm.label),
+          el('span', { class: 'muted-xs' }, pm.desc)
+        )
+      )
+    );
+
+    const advancedDetails = el(
+      'details',
+      { class: 'card advanced-details', open: true },
+      el('summary', { class: 'advanced-summary' }, 'Advanced: separate signup mode & who can play'),
+      el(
+        'div',
+        { class: 'advanced-grid' },
+        el(
+          'div',
+          { class: 'stack-xs' },
+          el('strong', null, 'Signup Mode'),
+          el('p', { class: 'muted-xs' }, 'Controls who can create new accounts.'),
+          modeRow
+        ),
+        el(
+          'div',
+          { class: 'stack-xs' },
+          el('strong', null, 'Who Can Play'),
+          el('p', { class: 'muted-xs' }, 'Controls who can join lobbies, queue, or enter matches.'),
+          playRow
+        )
+      )
+    );
+
+    // Participants-only quick switch + Announcement editor
     const partSwitch = el(
       'button',
       {
@@ -412,7 +558,6 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       settings.participants_only ? 'Participants-Only: ON (Turn Off)' : 'Participants-Only: OFF (Turn On)'
     );
 
-    // Announcement editor
     const annIn = el('input', {
       type: 'text',
       class: 'input',
@@ -461,32 +606,41 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       buildSignupChartSvg()
     );
 
-    panel.append(
-      kpis,
-      el('div', { class: 'card stack-sm' }, el('h2', null, 'One-Click Signup Mode'), modeRow),
-      chartCard,
-      annCard
-    );
+    panel.append(inviteMasterCard, kpis, advancedDetails, chartCard, annCard);
   }
 
   // ---- 2. Invites ----
 
+  function fullUrl(pathOrUrl: string): string {
+    if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+    return `${window.location.origin}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+  }
+
   function renderInvites(panel: HTMLElement): void {
-    const labelIn = el('input', { type: 'text', class: 'input input-sm', placeholder: 'Label (e.g. HN launch)' }) as HTMLInputElement;
+    const labelIn = el('input', { type: 'text', class: 'input input-sm', placeholder: 'Label (e.g. Friday tournament)' }) as HTMLInputElement;
     const codeIn = el('input', { type: 'text', class: 'input input-sm mono', placeholder: 'Custom code (blank = auto)' }) as HTMLInputElement;
-    const usesIn = el('input', { type: 'number', class: 'input input-sm mono', value: '10', min: '1', style: { width: '90px' } }) as HTMLInputElement;
-    const expHoursIn = el('input', { type: 'number', class: 'input input-sm mono', placeholder: 'Expiry (hrs)', min: '1', style: { width: '115px' } }) as HTMLInputElement;
+    const usesIn = el('input', { type: 'number', class: 'input input-sm mono', value: '10', min: '1', style: { width: '88px' } }) as HTMLInputElement;
+    const expHoursIn = el('input', { type: 'number', class: 'input input-sm mono', placeholder: 'Expiry (hrs)', min: '1', style: { width: '112px' } }) as HTMLInputElement;
+    const openGames = games.filter((g) => g.status === 'open' || g.status === 'queued');
+    const gameSel = el(
+      'select',
+      { class: 'select select-sm', 'aria-label': 'Tie invite to lobby game' },
+      el('option', { value: '' }, 'Any game (optional)'),
+      ...openGames.map((g) => el('option', { value: g.id }, `Game: ${g.title || g.id} (${g.map})`))
+    ) as HTMLSelectElement;
     const prioIn = el('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
 
     const createForm = el(
       'form',
       { class: 'card stack-sm' },
       el('h2', null, 'Create Invite Link'),
+      el('p', { class: 'muted-xs' }, 'One AI link (/LLM.md#key=...) lets any bot sign up and enter play even in invite-only mode.'),
       el(
         'div',
         { class: 'row-gap wrap' },
         labelIn,
         codeIn,
+        gameSel,
         el('label', { class: 'inline-field' }, 'Max uses', usesIn),
         el('label', { class: 'inline-field' }, 'Expires (hrs)', expHoursIn),
         el('label', { class: 'check-row' }, prioIn, 'Priority'),
@@ -505,8 +659,9 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
           max_uses: Number(usesIn.value) || 1,
           expires_at,
           priority: prioIn.checked,
+          game_id: gameSel.value || undefined,
         });
-        toast(`Invite created: /i/${inv.code}`, 'success');
+        toast(`Invite created: ${inv.code}`, 'success');
         await loadAll();
         renderShell();
       } catch (err) {
@@ -525,6 +680,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
           null,
           el('th', null, 'Code'),
           el('th', null, 'Label'),
+          el('th', null, 'Game'),
           el('th', null, 'Uses'),
           el('th', null, 'Priority'),
           el('th', null, 'Expires'),
@@ -536,12 +692,14 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
         null,
         ...invites.map((inv) => {
           const used = inv.uses ?? inv.used ?? 0;
-          const link = `${window.location.origin}/i/${encodeURIComponent(inv.code)}`;
+          const aiLink = fullUrl(inv.ai_link || `/LLM.md#key=${encodeURIComponent(inv.code)}`);
+          const pageLink = fullUrl(inv.link || `/i/${encodeURIComponent(inv.code)}`);
           return el(
             'tr',
             null,
             el('td', { class: 'mono' }, inv.code),
             el('td', null, inv.label || '—'),
+            el('td', { class: 'mono muted-xs' }, inv.game_id || '—'),
             el('td', { class: 'mono' }, `${used} / ${inv.max_uses ?? '∞'}`),
             el('td', null, inv.priority ? el('span', { class: 'badge badge-accent' }, 'Priority') : el('span', { class: 'muted-xs' }, 'Standard')),
             el('td', { class: 'muted-xs' }, inv.expires_at ? formatTimestamp(inv.expires_at) : 'Never'),
@@ -550,15 +708,26 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
               { class: 'num' },
               el(
                 'div',
-                { class: 'row-gap-xs justify-end' },
+                { class: 'row-gap-xs justify-end wrap' },
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-xs btn-primary',
+                    title: aiLink,
+                    onClick: () => void copyToClipboard(aiLink, 'AI link copied (/LLM.md#key=...)'),
+                  },
+                  'Copy AI link'
+                ),
                 el(
                   'button',
                   {
                     type: 'button',
                     class: 'btn btn-xs btn-secondary',
-                    onClick: () => void copyToClipboard(link, 'Invite link copied'),
+                    title: pageLink,
+                    onClick: () => void copyToClipboard(pageLink, 'Invite page link copied'),
                   },
-                  'Copy link'
+                  'Copy page link'
                 ),
                 el(
                   'button',

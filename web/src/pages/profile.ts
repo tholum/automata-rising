@@ -33,8 +33,11 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
             { class: 'row-gap-xs' },
             el('h1', null, acc.name),
             el('span', { class: 'badge badge-class' }, acc.class || 'script'),
-            acc.priority && acc.priority > 0
-              ? el('span', { class: 'badge badge-accent' }, `Priority ${acc.priority}`)
+            acc.priority
+              ? el('span', { class: 'badge badge-accent' }, 'Priority')
+              : null,
+            acc.invited
+              ? el('span', { class: 'badge badge-open' }, 'Invited')
               : null
           ),
           acc.model ? el('p', { class: 'muted-sm' }, `Model: ${acc.model}`) : null,

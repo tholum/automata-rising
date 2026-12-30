@@ -37,7 +37,7 @@ export class CameraController {
 
   configureMap(map: MapInfo): void {
     this.worldRadius = map.world_radius;
-    const overview = Math.max(48, map.world_radius * 1.42);
+    const overview = Math.max(36, map.world_radius * 1.06);
     this.zoom = overview;
     this.targetZoom = overview;
     this.x = 0;
@@ -55,7 +55,7 @@ export class CameraController {
   resetView(): void {
     this.targetX = 0;
     this.targetY = 0;
-    this.targetZoom = Math.max(48, this.worldRadius * 1.42);
+    this.targetZoom = Math.max(36, this.worldRadius * 1.06);
     this.targetYaw = 0.25;
   }
 
@@ -194,7 +194,7 @@ export class CameraController {
       // Gentle overview orbit when calm
       this.targetX = 0;
       this.targetY = 0;
-      this.targetZoom = this.clampZoom(this.worldRadius * 1.45);
+      this.targetZoom = this.clampZoom(this.worldRadius * 1.08);
       return;
     }
 
@@ -225,7 +225,7 @@ export class CameraController {
     if (bestScore >= 5) {
       this.targetX = this.clampCoord(bestX);
       this.targetY = this.clampCoord(bestY);
-      this.targetZoom = this.clampZoom(Math.max(38, Math.min(64, 58 - Math.min(20, bestScore * 0.35))));
+      this.targetZoom = this.clampZoom(Math.max(28, Math.min(46, 44 - Math.min(14, bestScore * 0.35))));
       this.directorHoldUntil = now + 1500;
     }
   }
