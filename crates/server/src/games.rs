@@ -1,0 +1,399 @@
+use super::*;
+use accounts::auth;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Seat {
+    pub owner: i64,
+    pub name: String,
+    pub class: String,
+    pub telegraph: bool,
+    script: Option<String>,
+    priority: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Game {
+    pub id: String,
+    pub status: String,
+    pub seats: Vec<Seat>,
+    pub private: bool,
+    title: String,
+    host: String,
+    players: usize,
+    map: String,
+    code: Option<String>,
+    fill_with_bots: bool,
+    created_at: i64,
+    start_at: Option<i64>,
+    pub started_at: Option<i64>,
+    pub delay_s: u32,
+    pub result: Option<MatchResult>,
+}
+pub fn map(name: &str) -> Result<MapKind> {
+    if name.is_empty() || name == "random" {
+        return Ok(*MapKind::ALL.choose(&mut OsRng).unwrap());
+    }
+    serde_json::from_value(json!(name))
+        .map_err(|_| bad("Choose random, foundry, gearworks or causeway."))
+}
+impl Game {
+    fn new(seats: Vec<Seat>, title: &str) -> Self {
+        Self {
+            id: token()[..20].to_owned(),
+            title: title.into(),
+            host: seats[0].name.clone(),
+            players: seats.len(),
+            map: "random".into(),
+            seats,
+            private: false,
+            code: None,
+            fill_with_bots: false,
+            created_at: now(),
+            start_at: None,
+            started_at: None,
+            delay_s: 0,
+            result: None,
+            status: "open".into(),
+        }
+    }
+    pub fn public(&self, user: Option<i64>) -> V {
+        let mut v = json!(self);
+        if !self
+            .seats
+            .iter()
+            .any(|s| Some(s.owner) == user && s.name == self.host)
+        {
+            v["code"] = V::Null
+        }
+        v["match_id"] = json!(self.started_at.map(|_| &self.id));
+        for s in v["seats"].as_array_mut().unwrap() {
+            for k in ["owner", "script", "priority"] {
+                s.as_object_mut().unwrap().remove(k);
+            }
+        }
+        v
+    }
+    pub fn save(&self, db: &Connection) -> Result<()> {
+        db.execute("insert into games values(?,?,?) on conflict(id) do update set data=excluded.data,status=excluded.status",params![self.id,self.status,json!(self).to_string()])?;
+        Ok(())
+    }
+    fn ready(&self) -> bool {
+        self.status == "queued"
+            || self.seats.len() == self.players
+            || self
+                .start_at
+                .is_some_and(|t| t <= now() && (self.seats.len() >= 2 || self.fill_with_bots))
+    }
+}
+impl Core {
+    pub fn game_for(&self, id: i64) -> Option<&Game> {
+        self.games
+            .values()
+            .find(|g| g.seats.iter().any(|s| s.owner == id))
+    }
+    pub fn game(&self, id: &str) -> Result<Game> {
+        if let Some(g) = self.games.get(id) {
+            return Ok(g.clone());
+        }
+        let data: String = self
+            .db
+            .query_row("select data from games where id=?", [id], |r| r.get(0))?;
+        serde_json::from_str(&data).map_err(|_| missing())
+    }
+    pub fn list_games(&self, user: Option<i64>, admin: bool) -> Result<Vec<V>> {
+        let mut games = vec![];
+        for data in self.db.prepare("select data from games order by status in ('open','running','queued') desc,rowid desc limit 200")?.query_map([],|r|r.get::<_,String>(0))?{
+ let g:Game=serde_json::from_str(&data?).map_err(|_|missing())?;
+ if !g.private||admin||g.seats.iter().any(|s|Some(s.owner)==user){games.push(g.public(user))}
+ }
+        Ok(games)
+    }
+    pub fn cancel(&mut self, id: &str) -> Result<()> {
+        let mut g = self.games.get(id).ok_or_else(missing)?.clone();
+        g.status = "void".into();
+        g.save(&self.db)?;
+        self.games.remove(id);
+        if let Some(l) = self.live.remove(id) {
+            l.abort.abort();
+        }
+        Ok(())
+    }
+    pub fn eject(&mut self, id: i64) -> Result<()> {
+        self.queue.retain(|s| s.owner != id);
+        if let Some(g) = self.game_for(id) {
+            let gid = g.id.clone();
+            if g.status != "running" {
+                self.leave(&gid, id)?
+            }
+        }
+        Ok(())
+    }
+    fn leave(&mut self, id: &str, owner: i64) -> Result<()> {
+        let mut g = self.game(id)?;
+        if !matches!(g.status.as_str(), "open" | "queued") {
+            return fail(
+                409,
+                "The game has started. Send a resign order to withdraw.",
+            );
+        }
+        if !g.seats.iter().any(|s| s.owner == owner) {
+            return Err(missing());
+        }
+        if g.seats[0].owner == owner {
+            return self.cancel(id);
+        }
+        g.seats.retain(|s| s.owner != owner);
+        g.status = "open".into();
+        self.save_game(g)
+    }
+    fn save_game(&mut self, g: Game) -> Result<()> {
+        g.save(&self.db)?;
+        self.games.insert(g.id.clone(), g);
+        Ok(())
+    }
+    fn seat(&self, id: i64, e: &V) -> Result<Seat> {
+        if self.game_for(id).is_some() || self.queue.iter().any(|s| s.owner == id) {
+            return fail(409, "Already playing or queued. Check /me or leave first.");
+        }
+        let (name, priority) = self.db.query_row(
+            "select name,priority from accounts where id=? and not disabled",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let telegraph = e["telegraph"] == true;
+        let script = e["script"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        if let Some(s) = &script {
+            self.source(id, s)?;
+        } else if !telegraph {
+            return fail(400, "Choose an uploaded script or enable telegraph.");
+        }
+        let class = if !telegraph {
+            "script"
+        } else if e["class"] == "decision" {
+            "decision"
+        } else {
+            "open"
+        };
+        Ok(Seat {
+            owner: id,
+            name,
+            class: class.into(),
+            priority,
+            telegraph,
+            script,
+        })
+    }
+    pub fn lobby(&mut self, m: &str, r: &[&str], user: Option<i64>, b: &V) -> Result<Option<V>> {
+        let out = match (m, r) {
+            ("GET", ["games"]) => json!({"games":self.list_games(user,false)?}),
+            ("GET", [k @ ("games" | "matches"), id]) => {
+                let g = self.game(id)?;
+                if *k == "matches" && g.started_at.is_none() {
+                    return Err(missing());
+                }
+                if g.private && !g.seats.iter().any(|s| Some(s.owner) == user) {
+                    return Err(missing());
+                }
+                g.public(user)
+            }
+            ("POST", ["games"]) => {
+                let seat = self.seat(auth(user)?, &b["entry"])?;
+                let mut g = Game::new(vec![seat], field(b, "title", 96)?);
+                g.players = b["players"]
+                    .as_u64()
+                    .filter(|n| (2..=8).contains(n))
+                    .ok_or_else(|| bad("Choose 2 to 8 players."))?
+                    as usize;
+                g.private = b["private"] == true;
+                if g.private {
+                    g.code = Some(token()[..16].into())
+                }
+                if let Some(name) = b["map"].as_str() {
+                    map(name)?;
+                    g.map = name.into()
+                }
+                g.fill_with_bots = b["fill_with_bots"] == true;
+                if !b["start_after_s"].is_null() {
+                    g.start_at = Some(
+                        now()
+                            + b["start_after_s"]
+                                .as_i64()
+                                .filter(|s| (0..=86400).contains(s))
+                                .ok_or_else(|| {
+                                    bad("Choose a start delay of 0 to 86400 seconds.")
+                                })?,
+                    )
+                }
+                let out = g.public(user);
+                self.save_game(g)?;
+                out
+            }
+            ("POST", ["games", id, act @ ("start" | "join")]) => {
+                let uid = auth(user)?;
+                let mut g = self.game(id)?;
+                if g.status != "open" {
+                    return fail(409, "Choose an open game.");
+                }
+                if *act == "join" {
+                    if g.private && b["code"].as_str() != g.code.as_deref() {
+                        return fail(403, "Ask the host for the private game code.");
+                    }
+                    g.seats.push(self.seat(uid, &b["entry"])?);
+                } else {
+                    if g.seats[0].owner != uid {
+                        return fail(403, "Ask the host to start the game.");
+                    }
+                    if g.seats.len() < 2 && !g.fill_with_bots {
+                        return fail(409, "Wait for a second player.");
+                    }
+                    g.status = "queued".into();
+                }
+                if g.ready() {
+                    g.status = "queued".into()
+                }
+                let out = g.public(user);
+                self.save_game(g)?;
+                out
+            }
+            ("POST", ["games", id, "leave"]) => {
+                self.leave(id, auth(user)?)?;
+                ok()
+            }
+            ("POST", ["queue"]) => {
+                let s = self.seat(auth(user)?, &b["entry"])?;
+                if !s.telegraph {
+                    return fail(400, "Enable telegraph for the live queue.");
+                }
+                self.queue.push_back(s);
+                json!({"queued":true})
+            }
+            ("DELETE", ["queue"]) => {
+                let id = auth(user)?;
+                self.queue.retain(|s| s.owner != id);
+                ok()
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(out))
+    }
+    fn next_game(&mut self) -> Result<Option<Game>> {
+        if let Some(g) = self
+            .games
+            .values()
+            .filter(|g| g.status != "running" && g.ready())
+            .min_by_key(|g| (!g.seats.iter().any(|s| s.priority), g.created_at, &g.id))
+        {
+            return Ok(Some(g.clone()));
+        }
+        if self.queue.len() >= 2 {
+            self.queue.make_contiguous().sort_by_key(|s| !s.priority);
+            return Ok(Some(Game::new(
+                self.queue.drain(..2).collect(),
+                "Telegraph",
+            )));
+        }
+        if !self.settings.ladder || now() < self.ladder_next {
+            return Ok(None);
+        }
+        let mut seats = vec![];
+        for row in self.db.prepare("select id,name,active_script,priority from accounts where not disabled and active_script is not null order by priority desc,last_game asc,random()")?.query_map([],|r|Ok(Seat{owner:r.get(0)?,name:r.get(1)?,script:r.get(2)?,priority:r.get(3)?,class:"script".into(),telegraph:false}))?{
+ let s=row?;if self.game_for(s.owner).is_none()&&!self.queue.iter().any(|q|q.owner==s.owner){seats.push(s)}
+ if seats.len()==8{break}
+ }
+        if seats.len() < 2 {
+            self.ladder_next = now() + 2;
+            return Ok(None);
+        }
+        seats.truncate(OsRng.gen_range(2..=seats.len()));
+        Ok(Some(Game::new(seats, "Automatic ladder")))
+    }
+    fn start(&mut self, app: &App, mut g: Game) -> Result<()> {
+        if g.fill_with_bots {
+            while g.seats.len() < g.players {
+                g.seats.push(Seat {
+                    owner: 0,
+                    name: format!("House {}", g.seats.len() + 1),
+                    telegraph: false,
+                    script: None,
+                    class: "script".into(),
+                    priority: false,
+                })
+            }
+        }
+        g.players = g.seats.len();
+        g.seats.shuffle(&mut OsRng);
+        let kind = map(&g.map)?;
+        g.map = json!(kind).as_str().unwrap().into();
+        g.status = "running".into();
+        g.started_at = Some(now());
+        g.delay_s = if g.seats.iter().any(|s| s.telegraph) {
+            120
+        } else {
+            0
+        };
+        let mut seats = vec![];
+        for s in &g.seats {
+            seats.push(SeatSetup {
+                name: s.name.clone(),
+                telegraph: s.telegraph,
+                script: s
+                    .script
+                    .as_deref()
+                    .map(|slot| self.source(s.owner, slot))
+                    .transpose()?,
+            });
+        }
+        let start = WorkerStart {
+            config: MatchConfig {
+                rules: RULES_VERSION,
+                seed: OsRng.gen_range(0..(1u64 << 53)),
+                map: kind,
+                players: g.players as u8,
+            },
+            match_id: g.id.clone(),
+            realtime: true,
+            seats,
+        };
+        self.save_game(g.clone())?;
+        self.launch(app, g, start);
+        Ok(())
+    }
+    fn schedule(&mut self, app: &App) -> Result<()> {
+        if self.maintenance <= now() {
+            self.maintenance = now() + 30;
+            self.rates
+                .retain(|_, r| r.minute >= now() / 60 - 1 || r.sockets > 0);
+            self.sessions.retain(|_, (_, u)| *u > now());
+            self.challenges.retain(|_, (_, u)| *u > now());
+            let cutoff = now() - self.settings.expire_days * 86400;
+            for v in rows(
+                &self.db,
+                "select id from accounts where played=0 and created_at<?",
+                [cutoff],
+            )? {
+                let id = v["id"].as_i64().unwrap();
+                if self.game_for(id).is_some_and(|g| g.status == "running") {
+                    continue;
+                }
+                self.eject(id)?;
+                self.db.execute("delete from accounts where id=?", [id])?;
+            }
+        }
+        while self.live.values().filter(|l| !l.done).count() + self.tests
+            < self.settings.max_matches
+        {
+            let Some(g) = self.next_game()? else { break };
+            self.start(app, g)?
+        }
+        Ok(())
+    }
+}
+pub async fn schedule(app: App) {
+    loop {
+        if let Err(e) = app.lock().unwrap().schedule(&app) {
+            eprintln!("scheduler: {e:?}")
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+}
