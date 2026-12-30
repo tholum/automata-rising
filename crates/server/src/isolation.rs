@@ -15,6 +15,10 @@ compile_error!("ar-server worker isolation requires x86_64 Linux");
 pub fn protect_server() -> io::Result<()> {
     check(unsafe { prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) } as i64)
 }
+/// Lowest priority. Set before the worker starts threads, which inherit it.
+pub fn yield_cpu(pid: u32) {
+    unsafe { setpriority(PRIO_PROCESS, pid, 19) };
+}
 fn check(rc: i64) -> io::Result<()> {
     if rc < 0 {
         Err(io::Error::last_os_error())

@@ -382,6 +382,10 @@ impl Drop for TestSlot {
 }
 async fn trial(worker: &Path, source: &str, start: Option<WorkerStart>) -> anyhow::Result<V> {
     let mut child = isolation::spawn(worker, start.is_none())?;
+    // Checks and /test runs go flat out: give way to live matches on the same core.
+    if let Some(pid) = child.id() {
+        isolation::yield_cpu(pid);
+    }
     let mut input = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let Some(start) = start else {
