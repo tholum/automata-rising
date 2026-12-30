@@ -35,7 +35,7 @@ impl Sim {
             let (x, y) = own(p.0, p.1);
             RelayView { id: k as u8, x, y, owner: r.owner.map(|o| self.rel(seat, o)), capturing: r.taking.map(|o| self.rel(seat, o)), progress: r.progress, worth: if k == 0 { 2 } else { 1 } }
         }).collect();
-        View { tick: self.s.tick, players, brass: me.brass, aether: me.aether, steam_used: me.steam_used, steam_cap: me.steam_cap, units, buildings, enemy_units, enemy_buildings, shells, relays, ores: self.own_ores(seat, |g| me.ore_seen[g]), events: me.events.clone() }
+        View { tick: self.s.tick, players, brass: me.brass, aether: me.aether, steam_used: me.steam_used, steam_cap: me.steam_cap, units, buildings, enemy_units, enemy_buildings, shells, relays, ores: self.own_ores(seat, |g| me.ore_seen[g]), events: me.events.iter().cloned().map(Into::into).collect() }
     }
     fn building_view(&self, b: &Building, p: Pt, id: u32, owner: u8, queue: bool) -> BuildingView {
         BuildingView { id, owner, kind: b.kind, x: p.0, y: p.1, hp: b.hp, max_hp: building(b.kind).hp, built: b.built, queue: if queue { b.queue.clone() } else { vec![] }, seen_tick: self.s.tick }

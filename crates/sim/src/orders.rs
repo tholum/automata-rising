@@ -18,7 +18,7 @@ impl Sim {
             if let Err(why) = self.obey(o.seat, &o.order) { self.refuse(o.seat, describe(&o.order), why) }
         }
     }
-    fn refuse(&mut self, seat: u8, order: String, reason: String) { self.s.players[seat as usize].events.push(Event::Rejected { order, reason }) }
+    fn refuse(&mut self, seat: u8, order: String, reason: String) { self.s.players[seat as usize].events.push(Ev::Rejected { order, reason }) }
 
     /// Own frame -> world, pulled into the playable disc.
     fn point(&self, seat: u8, x: f32, y: f32) -> Result<Pt, String> {

@@ -89,7 +89,7 @@ pub struct Player {
     pub ids: Vec<u32>,
     pub memory: Vec<Memory>,
     pub ore_seen: Vec<f32>,
-    pub events: Vec<Event>,
+    pub events: Vec<Ev>,
     /// damage to this player's Citadel per second (ring) and seat
     pub citadel_dmg: Vec<[f32; 8]>,
     /// path fields in use: goal cell, last tick used. Contents are derived.
@@ -115,4 +115,31 @@ pub struct State {
     pub ores: Vec<f32>,
     pub relays: Vec<Relay>,
     pub players: Vec<Player>,
+}
+
+/// Same as `ar_proto::Event`, whose JSON tagging the snapshot format can't read back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Ev {
+    Rejected { order: String, reason: String },
+    UnitLost { id: u32, kind: UnitKind, x: f32, y: f32 },
+    BuildingLost { id: u32, kind: BuildingKind },
+    UnitReady { id: u32, kind: UnitKind },
+    BuildingReady { id: u32, kind: BuildingKind },
+    UnderAttack { id: u32, x: f32, y: f32 },
+    RelayTaken { relay: u8, owner: u8 },
+    KnockedOut { player: u8, by: Option<u8> },
+}
+impl From<Ev> for Event {
+    fn from(e: Ev) -> Event {
+        match e {
+            Ev::Rejected { order, reason } => Event::Rejected { order, reason },
+            Ev::UnitLost { id, kind, x, y } => Event::UnitLost { id, kind, x, y },
+            Ev::BuildingLost { id, kind } => Event::BuildingLost { id, kind },
+            Ev::UnitReady { id, kind } => Event::UnitReady { id, kind },
+            Ev::BuildingReady { id, kind } => Event::BuildingReady { id, kind },
+            Ev::UnderAttack { id, x, y } => Event::UnderAttack { id, x, y },
+            Ev::RelayTaken { relay, owner } => Event::RelayTaken { relay, owner },
+            Ev::KnockedOut { player, by } => Event::KnockedOut { player, by },
+        }
+    }
 }

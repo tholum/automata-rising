@@ -276,7 +276,7 @@ impl Sim {
                     r.progress += 1. / CAPTURE_TICKS;
                     if r.progress > 0.999 {
                         r.owner = Some(who); r.taking = None; r.progress = 0.;
-                        for s in 0..self.t.n as u8 { let e = Event::RelayTaken { relay: self.own_relay(s, k), owner: self.rel(s, who) }; self.s.players[s as usize].events.push(e) }
+                        for s in 0..self.t.n as u8 { let e = Ev::RelayTaken { relay: self.own_relay(s, k), owner: self.rel(s, who) }; self.s.players[s as usize].events.push(e) }
                     }
                 }
             } else if here[k] == 0 && r.taking.is_some() {
@@ -325,7 +325,7 @@ impl Sim {
             let u = self.add_unit(seat, k, pos);
             self.w.vel.push((0., 0.));
             let pid = self.s.units[u].pid[seat as usize];
-            self.s.players[seat as usize].events.push(Event::UnitReady { id: pid, kind: k });
+            self.s.players[seat as usize].events.push(Ev::UnitReady { id: pid, kind: k });
             match rally {
                 Some(g) => { let cell = self.t.open[self.t.cell(g.0, g.1)]; self.s.units[u].job = if k == UnitKind::Tinker { Job::Move { x: g.0, y: g.1, cell } } else { Job::Attack { x: g.0, y: g.1, cell } } }
                 None if k == UnitKind::Tinker => self.start_mining(u),
@@ -352,7 +352,7 @@ impl Sim {
             let sum: f32 = by.iter().sum();
             let (owner, pid, last, x, y, left) = if let Some(u) = ui { let u = &mut self.s.units[u]; u.hp -= sum; let l = u.hit; u.hit = tick + 1; (u.owner, u.pid, l, u.x, u.y, u.hp) }
                 else if let Some(b) = bi { let b = &mut self.s.buildings[b]; b.hp -= sum; let l = b.hit; b.hit = tick + 1; (b.owner, b.pid, l, b.x, b.y, b.hp) } else { continue };
-            if last == 0 || tick + 1 - last > 2 * TPS { let p = self.to_own(owner, (x, y)); self.s.players[owner as usize].events.push(Event::UnderAttack { id: pid[owner as usize], x: p.0, y: p.1 }) }
+            if last == 0 || tick + 1 - last > 2 * TPS { let p = self.to_own(owner, (x, y)); self.s.players[owner as usize].events.push(Ev::UnderAttack { id: pid[owner as usize], x: p.0, y: p.1 }) }
             if let Some(b) = bi { if self.s.buildings[b].kind == BuildingKind::Citadel { for (a, v) in self.s.players[owner as usize].citadel_dmg[sec].iter_mut().zip(&by) { *a += v } } }
             if left > 0. { continue }
             // the kill counts for whoever did most of the final damage
@@ -377,7 +377,7 @@ impl Sim {
         let pl = &mut self.s.players[u.owner as usize];
         if let Job::Build { kind, .. } = u.job { let b = building(kind); pl.brass += b.brass; pl.aether += b.aether }
         pl.value_lost += d.brass + d.aether;
-        pl.events.push(Event::UnitLost { id: u.pid[u.owner as usize], kind: u.kind, x: p.0, y: p.1 });
+        pl.events.push(Ev::UnitLost { id: u.pid[u.owner as usize], kind: u.kind, x: p.0, y: p.1 });
     }
     fn building_dies(&mut self, i: usize) {
         let b = self.s.buildings[i].clone();
@@ -386,7 +386,7 @@ impl Sim {
         let pl = &mut self.s.players[b.owner as usize];
         for q in &b.queue { let u = unit(*q); pl.brass += u.brass; pl.aether += u.aether }
         pl.value_lost += d.brass + d.aether;
-        pl.events.push(Event::BuildingLost { id: b.pid[b.owner as usize], kind: b.kind });
+        pl.events.push(Ev::BuildingLost { id: b.pid[b.owner as usize], kind: b.kind });
     }
     fn knock_out(&mut self, seat: u8) {
         let s = seat as usize;
@@ -404,7 +404,7 @@ impl Sim {
         self.s.shells.retain(|x| x.owner != seat);
         for r in &mut self.s.relays { if r.owner == Some(seat) { r.owner = None } if r.taking == Some(seat) { r.taking = None; r.progress = 0. } }
         for v in 0..self.t.n as u8 {
-            let e = Event::KnockedOut { player: self.rel(v, seat), by: by.map(|k| self.rel(v, k)) };
+            let e = Ev::KnockedOut { player: self.rel(v, seat), by: by.map(|k| self.rel(v, k)) };
             let p = &mut self.s.players[v as usize];
             p.memory.retain(|m| m.owner != seat);
             p.events.push(e);

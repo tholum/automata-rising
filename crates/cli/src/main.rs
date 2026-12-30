@@ -14,6 +14,8 @@ fn main() {
         Some("match") => matches::run(rest),
         Some("defs") => { print_defs(); Ok(()) }
         Some("trace") => trace(rest),
+        Some("log") => simrun::log(rest),
+        Some("curve") => { simrun::curve(); Ok(()) }
         _ => Err(format!("usage:\n{}\nar match ...   scripts against each other\nar defs        unit and building tables (Markdown)\nar trace <map> <players> <seed>   a test bot match as JSON: config, orders per tick, hashes", simrun::USAGE)),
     };
     if let Err(e) = r { eprintln!("{e}"); std::process::exit(1) }

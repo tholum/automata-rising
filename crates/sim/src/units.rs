@@ -118,7 +118,7 @@ impl Sim {
                 let d = building(b.kind);
                 let g = hyp(b.x - x, b.y - y) - r - d.r;
                 if g > rad { continue }
-                let s = if d.dmg > 0. && b.built >= 1. { g } else { g + 8. };
+                let s = g + if b.built < 1. { 8. } else { match b.kind { BuildingKind::Tower => 0., BuildingKind::Citadel => 4., _ => 8. } };
                 if s < bs { bs = s; best = Some(Foe { gap: g, at: (b.x, b.y), id: b.id }) }
             }
         }
@@ -310,7 +310,7 @@ impl Sim {
             let part = k / (d.time * TPS as f32);
             t.built += part;
             t.hp = (t.hp + d.hp * 0.9 * part).min(d.hp);
-            if t.built > 0.9999 { t.built = 1.; let e = Event::BuildingReady { id: t.pid[owner as usize], kind: t.kind }; self.s.players[owner as usize].events.push(e); self.start_mining(i) }
+            if t.built > 0.9999 { t.built = 1.; let e = Ev::BuildingReady { id: t.pid[owner as usize], kind: t.kind }; self.s.players[owner as usize].events.push(e); self.start_mining(i) }
         } else {
             let p = &mut self.s.players[owner as usize];
             let part = 0.02 * k / TPS as f32;
@@ -324,7 +324,7 @@ impl Sim {
     }
     fn reject(&mut self, i: usize, why: &str) {
         let u = &self.s.units[i];
-        if let Job::Build { kind, .. } = u.job { self.s.players[u.owner as usize].events.push(Event::Rejected { order: format!("build {}", bname(kind)), reason: why.into() }) }
+        if let Job::Build { kind, .. } = u.job { self.s.players[u.owner as usize].events.push(Ev::Rejected { order: format!("build {}", bname(kind)), reason: why.into() }) }
     }
     /// The tinker has arrived: lay the foundation, unless something is in the way after all.
     fn found(&mut self, i: usize) {

@@ -134,3 +134,52 @@ fn duels(o: &Opts) {
     }
     println!("{}", summary(&all));
 }
+
+/// `ar curve`: army value and tinkers of each bot over time, averaged, while nobody attacks it early.
+pub fn curve() {
+    println!("army value every 30 s in 1 v 1 against each other bot (average)");
+    for a in Style::ALL { for b in Style::ALL {
+        if a == b { continue }
+        let mut sums = [(0f32, 0usize); 13];
+        for i in 0..6u64 {
+            let cfg = MatchConfig { rules: RULES_VERSION, seed: 77 + i, map: MapKind::ALL[i as usize % 3], players: 2 };
+            let mut sim = Sim::new(&cfg);
+            let mut bots = [Bot::new(a, sim.map_info(0), i), Bot::new(b, sim.map_info(1), i + 50)];
+            while sim.result().is_none() && sim.tick() < 3700 {
+                let mut o = vec![];
+                if sim.tick() % 5 == 0 { for s in 0..2 { o.extend(bots[s].think(&sim.view(s as u8)).into_iter().map(|order| SeatOrder { seat: s as u8, order })) } }
+                sim.step(&o);
+                if sim.tick() % 300 == 0 { let r = sim.render(); let e = &mut sums[sim.tick() as usize / 300]; e.0 += r.players[0].army_value as f32; e.1 += 1 }
+            }
+        }
+        println!("{:>6} vs {:6} {}", a.name(), b.name(), sums[1..].iter().map(|s| if s.1 == 0 { "    -".into() } else { format!("{:5.0}", s.0 / s.1 as f32) }).collect::<String>());
+    } }
+}
+
+/// `ar log <bot> <bot> <seed>`: one duel, both sides every 10 s.
+pub fn log(a: &[String]) -> Result<(), String> {
+    let st = |s: &String| Style::ALL.into_iter().find(|x| x.name() == s).ok_or(format!("no bot {s}"));
+    let [x, y, seed] = a else { return Err("ar log <bot> <bot> <seed>".into()) };
+    let cfg = MatchConfig { rules: RULES_VERSION, seed: seed.parse().map_err(|_| "bad seed")?, map: MapKind::Foundry, players: 2 };
+    let mut sim = Sim::new(&cfg);
+    let mut bots = [Bot::new(st(x)?, sim.map_info(0), 1), Bot::new(st(y)?, sim.map_info(1), 2)];
+    while sim.result().is_none() {
+        let mut o = vec![];
+        if sim.tick() % 5 == 0 { for s in 0..2 { o.extend(bots[s].think(&sim.view(s as u8)).into_iter().map(|order| SeatOrder { seat: s as u8, order })) } }
+        sim.step(&o);
+        if sim.tick() % 100 == 0 { for s in 0..2u8 {
+            let v = sim.view(s);
+            let mut c = String::new();
+            for k in UnitKind::ALL { let n = v.units.iter().filter(|u| u.kind == *k).count(); if n > 0 { c += &format!(" {n}{:?}", k).chars().take(6).collect::<String>() } }
+            c += " |";
+            for k in BuildingKind::ALL { let n = v.buildings.iter().filter(|u| u.kind == *k).count(); if n > 0 { c += &format!(" {n}{:?}", k).chars().take(6).collect::<String>() } }
+            let ko = v.buildings.iter().find(|b| b.kind == BuildingKind::Citadel).map_or(0., |b| b.hp);
+            let army: Vec<&UnitView> = v.units.iter().filter(|u| u.kind != UnitKind::Tinker).collect();
+            let n = army.len().max(1) as f32;
+            c += &format!("  at {:.0},{:.0} {}", army.iter().map(|u| u.x).sum::<f32>() / n, army.iter().map(|u| u.y).sum::<f32>() / n, bots[s as usize].mood());
+            println!("{:4}s {s} b{:4} a{:4} {}/{} pt{} cit{ko:5.0} {c}  {:?}", sim.tick() / 10, v.brass as i32, v.aether as i32, v.steam_used, v.steam_cap, v.players[0].points, v.events.iter().filter(|e| matches!(e, Event::Rejected { .. })).collect::<Vec<_>>());
+        } }
+    }
+    println!("{:?}", sim.result());
+    Ok(())
+}
