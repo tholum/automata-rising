@@ -104,3 +104,9 @@ impl Sim {
     /// Which copy of the map's sector a seat got (seats are shuffled). For statistics.
     pub fn sector(&self, seat: u8) -> u8 { self.t.sector[seat as usize] }
 }
+
+impl Sim {
+    /// Puts a unit on the map, own frame. Only for benchmarks and tests.
+    #[doc(hidden)]
+    pub fn debug_spawn(&mut self, seat: u8, kind: UnitKind, x: f32, y: f32) { let p = self.to_world(seat, (x, y)); self.add_unit(seat, kind, p); self.look() }
+}

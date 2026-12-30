@@ -25,7 +25,7 @@ impl Sim {
         if !x.is_finite() || !y.is_finite() { return Err("x and y must be numbers".into()) }
         let m = 1000.;
         // whole 1/64 tiles: a detour through JSON text can't change the match
-        let q = |v: f32| (v.clamp(-m, m) * 64.).floor() / 64.;
+        let q = |v: f32| (v.clamp(-m, m) * 64.).floor() / 64. + 0.; // + 0: JavaScript turns -0 into 0 on the way
         let p = self.to_world(seat, (q(x), q(y)));
         let (l, lim) = (hyp(p.0, p.1), self.t.world_radius - 1.);
         Ok(if l > lim { (p.0 * lim / l, p.1 * lim / l) } else { p })

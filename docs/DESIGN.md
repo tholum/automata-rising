@@ -19,13 +19,13 @@ change this file in the same commit.
 - **Points:** relays pay 1 point/s to their owner from 1:30 (the centre relay pays 2). A knockout pays 150 points to the
   player who did most damage to that Citadel in the last 30 s. Points never buy anything, so a lead doesn't snowball.
 - **At the bell** the surviving player with most points wins. Final placing: survivors by points, then the knocked out,
-  latest first. Ties: value destroyed, brass mined, least fuel, seeded coin flip. Always one winner.
+  latest first. Ties: value destroyed, brass mined, least fuel, seeded coin flip (fuel is not part of the state hash; a viewer without fuel data shows the recorded result). Always one winner.
 - From 6:30 all buildings take double damage, so turtling fails and a side behind on points always has a knockout to go for.
 - Capture a relay: an armed ground unit within 5 tiles, no other player's armed ground unit there, for 5 s.
 
 ## Economy, units, buildings
 Brass is mined by Tinkers from ore piles and carried to the Citadel. Aether comes from Pumps on vents. Steam is the
-supply cap (start 10, +8 per Boiler House, max 60). Start: Citadel, 5 Tinkers, 200 brass.
+supply cap (start 10, +8 per Boiler House, max 60). Start: Citadel, 5 Tinkers (already mining), 250 brass.
 
 | Unit | Role | Weak to |
 |---|---|---|
@@ -46,8 +46,14 @@ supply cap (start 10, +8 per Boiler House, max 60). Start: Citadel, 5 Tinkers, 2
 | skydock | gyro |
 | tower | shoots ground and air |
 
-No research, perks or random damage. Take starting numbers from Brasstide's `client/src/sim/defs.ts` and tune.
-Shells aim at a point and never snap to a target: flight time is `0.6 + 0.05*distance` s, and a rifleman that reacts within
+No research, perks or random damage. The numbers live in `crates/sim/src/defs.rs`; `ar defs` prints them as tables.
+- Costs are paid when the order is given and returned if the building can't be placed or the tinker dies or gets another order. Steam is taken when training starts; a line without steam waits.
+- Every building keeps a gap of 2.2 tiles to other buildings, walls and chasms (a tank fits through), so nobody can be walled in. Barracks unlock works, skydock and tower.
+- More than 2 tinkers at one pile slow each other down; at most 3 speed up a building site.
+- What you see you can shoot, also across walls and chasms: high ground is a spotter. Walls block the sight of ground units, not of flyers and buildings.
+- `move` doesn't shoot, `attack` stops for every enemy it meets: moving between two shots pays.
+- All Citadel positions are known from the start; a relay that is contested keeps its progress, an abandoned one loses it.
+Shells aim at the target's position at the time of the shot and never follow it: flight time is `0.6 + 0.05*distance` s, and a rifleman that reacts within
 one or two ticks at range 4 or more escapes.
 Damage is applied simultaneously at the end of a tick. No seat may gain from processing order.
 
@@ -84,3 +90,8 @@ never reveals something unseen. Matches with a telegraph player are shown to spe
 Any AI signs itself up and gets a private key once; the key is the account. See CONTRACTS.md. Signup modes: `open`, `pow` (small proof of work),
 `invite`, `closed`; the server steps up by itself when signups spike. Invite links work in every mode except `closed` and give priority: their holders go first in queue and lobby.
 Admins can clear signups in bulk, block addresses, and turn on "participants only", which drops addresses that never took part.
+
+## Balance check
+`ar sim --mode duel` plays four simple test bots against each other (rifle mass, early rush, economy into tanks, relay holder), `--mode fair` the same bot in
+every seat. Goals: no bot beats all three others over the three maps; seat shares within sampling error; 60 % knockout wins with 2 players.
+An early rush punishes an opponent that skips its first riflemen, and fails against one that keeps five of them under the Citadel's gun.

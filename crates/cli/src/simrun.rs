@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-pub struct Game { pub cfg: MatchConfig, pub styles: Vec<Style> }
-pub struct Played { pub result: MatchResult, pub sector: Vec<u8>, pub steps_ns: u64, pub worst_ns: u64, pub hash: u64, pub behind: bool, pub peak: usize }
+pub struct Game { pub cfg: MatchConfig, pub styles: Vec<Style>, pub trace: bool }
+pub struct Played { pub result: MatchResult, pub sector: Vec<u8>, pub steps_ns: u64, pub worst_ns: u64, pub hash: u64, pub hashes: Vec<(u32, String)>, pub behind: bool, pub peak: usize }
 
 pub fn play(g: &Game, mut sink: impl FnMut(u32, &[SeatOrder])) -> Played {
     let mut sim = Sim::new(&g.cfg);
@@ -15,6 +15,7 @@ pub fn play(g: &Game, mut sink: impl FnMut(u32, &[SeatOrder])) -> Played {
     let mut bots: Vec<Bot> = (0..n).map(|s| Bot::new(g.styles[s], sim.map_info(s as u8), g.cfg.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (s as u64 + 1) << 40)).collect();
     let (mut steps_ns, mut worst_ns, mut peak) = (0, 0, 0);
     let mut points = vec![0; n];
+    let mut hashes = vec![];
     while sim.result().is_none() {
         let mut orders = vec![];
         if sim.tick() % 5 == 0 {
@@ -26,12 +27,13 @@ pub fn play(g: &Game, mut sink: impl FnMut(u32, &[SeatOrder])) -> Played {
         let ns = t.elapsed().as_nanos() as u64;
         steps_ns += ns;
         worst_ns = worst_ns.max(ns);
+        if g.trace && sim.tick() % 50 == 0 { hashes.push((sim.tick(), format!("{:016x}", sim.hash()))) }
         if sim.tick() % 100 == 0 { peak = peak.max(sim.render().units.len()) }
     }
     let result = sim.result().unwrap();
     let w = result.winner as usize;
     let behind = result.how == WinKind::Knockout && (0..n).any(|s| s != w && points[s] > points[w]);
-    Played { sector: (0..n as u8).map(|s| sim.sector(s)).collect(), hash: sim.hash(), result, steps_ns, worst_ns, behind, peak }
+    Played { sector: (0..n as u8).map(|s| sim.sector(s)).collect(), hash: sim.hash(), hashes, result, steps_ns, worst_ns, behind, peak }
 }
 
 fn play_all(games: Vec<Game>, threads: usize) -> Vec<(Game, Played)> {
@@ -102,7 +104,7 @@ fn cells(o: &Opts) {
         let games = (0..o.games).map(|i| {
             let seed = o.seed.wrapping_add(i as u64).wrapping_mul(1_000_003) ^ (players as u64) << 8 ^ map as u64;
             let styles = (0..players as usize).map(|s| if fair { bots[i % bots.len()] } else { bots[(seed as usize / 7 + s * (1 + i % 3) + (seed as usize >> (s % 5))) % bots.len()] }).collect();
-            Game { cfg: MatchConfig { rules: RULES_VERSION, seed: seed & ((1 << 53) - 1), map, players }, styles }
+            Game { cfg: MatchConfig { rules: RULES_VERSION, seed: seed & ((1 << 53) - 1), map, players }, styles, trace: false }
         }).collect();
         let v = play_all(games, o.threads);
         println!("{map:?} {players}p  {}", summary(&v));
@@ -124,7 +126,7 @@ fn duels(o: &Opts) {
         println!("{map:?}\n        {}", Style::ALL.map(|s| format!("{:>7}", s.name())).join(""));
         let mut m = [[f64::NAN; 4]; 4];
         for a in 0..4 { for b in a + 1..4 {
-            let games = (0..o.games).map(|i| { let sw = i % 2 == 1; Game { cfg: MatchConfig { rules: RULES_VERSION, seed: o.seed + 7919 * i as u64 + (a * 4 + b) as u64 * 104_729, map, players: 2 }, styles: if sw { vec![Style::ALL[b], Style::ALL[a]] } else { vec![Style::ALL[a], Style::ALL[b]] } } }).collect();
+            let games = (0..o.games).map(|i| { let sw = i % 2 == 1; Game { cfg: MatchConfig { rules: RULES_VERSION, seed: o.seed + 7919 * i as u64 + (a * 4 + b) as u64 * 104_729, map, players: 2 }, styles: if sw { vec![Style::ALL[b], Style::ALL[a]] } else { vec![Style::ALL[a], Style::ALL[b]] }, trace: false } }).collect();
             let v = play_all(games, o.threads);
             let w = v.iter().filter(|(g, p)| g.styles[p.result.winner as usize] == Style::ALL[a]).count() as f64 / v.len() as f64;
             m[a][b] = 100. * w; m[b][a] = 100. - 100. * w;
@@ -182,4 +184,28 @@ pub fn log(a: &[String]) -> Result<(), String> {
     }
     println!("{:?}", sim.result());
     Ok(())
+}
+
+/// `ar bench`: 8 players with full armies. Every tick counts with its best of 5 identical runs, so other programs don't blur the worst tick.
+pub fn bench() {
+    for (name, spam) in [("battle in the middle", false), ("32 orders per seat and tick, all to different places", true)] { for &map in MapKind::ALL {
+        let mut best = vec![u64::MAX; 600];
+        let (mut left, mut views) = (0, u64::MAX);
+        for _ in 0..5 {
+            let mut sim = Sim::new(&MatchConfig { rules: RULES_VERSION, seed: 5, map, players: 8 });
+            let r = sim.map_info(0).base_radius;
+            for i in 0..43 { for seat in 0..8 { sim.debug_spawn(seat, [UnitKind::Rifleman, UnitKind::Rifleman, UnitKind::Rifleman, UnitKind::Tank, UnitKind::Gyro, UnitKind::Walker, UnitKind::Rifleman, UnitKind::Furnace][i % 8], (i % 9) as f32 * 1.6 - 6.4, 6. - r + (i / 9) as f32 * 1.8) } }
+            for t in 0..best.len() {
+                let mut o = vec![];
+                for seat in 0..8u8 {
+                    if spam { let v = sim.view(seat); for k in 0..32u64 { let h = (t as u64 * 977 + k * 7919 + seat as u64 * 104_729).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32; o.push(SeatOrder { seat, order: Order::Attack { units: v.units.iter().map(|u| u.id).filter(|i| (*i as u64 + k) % 4 == 0).collect(), x: (h % 141) as f32 - 70., y: (h / 141 % 141) as f32 - 70. } }) } }
+                    else if t % 50 == 0 { o.push(SeatOrder { seat, order: Order::Attack { units: sim.view(seat).units.iter().filter(|u| u.kind != UnitKind::Tinker).map(|u| u.id).collect(), x: 0., y: 0. } }) }
+                }
+                let s = Instant::now(); sim.step(&o); best[t] = best[t].min(s.elapsed().as_nanos() as u64);
+                if t == 200 { let s = Instant::now(); for seat in 0..8 { std::hint::black_box(sim.view(seat)); } views = views.min(s.elapsed().as_nanos() as u64) }
+            }
+            left = sim.render().units.len();
+        }
+        println!("{map:?}, {name}: mean {:.3} ms, worst {:.3} ms; 8 views {:.3} ms; units 384 -> {left}", best.iter().sum::<u64>() as f64 / best.len() as f64 / 1e6, *best.iter().max().unwrap() as f64 / 1e6, views as f64 / 1e6);
+    } }
 }

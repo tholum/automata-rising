@@ -42,7 +42,7 @@ pub struct BuildingDef {
 }
 
 const TINKER: UnitDef = UnitDef { hp: 45., armor: 0., speed: 3.1, r: 0.42, air: false, sight: 8., range: 0.8, dmg: 4., cd: 10, hits_air: false, splash: 0., shell: false, vs_b: 1., brass: 50., aether: 0., steam: 1, time: 8., from: B::Citadel };
-const RIFLEMAN: UnitDef = UnitDef { hp: 62., armor: 0., speed: 2.7, r: 0.48, air: false, sight: 9., range: 6., dmg: 9., cd: 8, hits_air: true, splash: 0., shell: false, vs_b: 1., brass: 50., aether: 0., steam: 1, time: 9., from: B::Barracks };
+const RIFLEMAN: UnitDef = UnitDef { hp: 65., armor: 0., speed: 2.7, r: 0.48, air: false, sight: 9., range: 6., dmg: 9., cd: 8, hits_air: true, splash: 0., shell: false, vs_b: 1., brass: 50., aether: 0., steam: 1, time: 9., from: B::Barracks };
 const FURNACE: UnitDef = UnitDef { hp: 150., armor: 1., speed: 2.9, r: 0.58, air: false, sight: 8., range: 2.6, dmg: 12., cd: 5, hits_air: false, splash: 1.3, shell: false, vs_b: 1., brass: 80., aether: 20., steam: 2, time: 13., from: B::Barracks };
 const TANK: UnitDef = UnitDef { hp: 210., armor: 2., speed: 2.2, r: 0.95, air: false, sight: 10., range: 8., dmg: 36., cd: 22, hits_air: false, splash: 1.5, shell: true, vs_b: 1.6, brass: 155., aether: 70., steam: 3, time: 18., from: B::Works };
 const WALKER: UnitDef = UnitDef { hp: 240., armor: 2., speed: 2.7, r: 0.85, air: false, sight: 10., range: 6., dmg: 9., cd: 3, hits_air: true, splash: 0., shell: false, vs_b: 0.8, brass: 155., aether: 65., steam: 3, time: 18., from: B::Works };

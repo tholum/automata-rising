@@ -54,6 +54,16 @@ fn same_orders_same_hash_and_snapshots_restore() {
     }
 }
 
+/// JSON.stringify(-0) is "0" in JavaScript, so both must do the same.
+#[test]
+fn minus_zero_is_zero() {
+    let (mut a, mut b) = (Sim::new(&cfg(MapKind::Foundry, 2, 1)), Sim::new(&cfg(MapKind::Foundry, 2, 1)));
+    let units = vec![2, 3, 4];
+    a.step(&[so(0, Order::Move { units: units.clone(), x: -0., y: -0. })]);
+    b.step(&[so(0, Order::Move { units, x: 0., y: 0. })]);
+    assert_eq!(a.hash(), b.hash());
+}
+
 #[test]
 fn hostile_orders_never_panic() {
     for seed in 0..6 {

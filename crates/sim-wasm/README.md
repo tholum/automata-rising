@@ -47,3 +47,7 @@ In `extra`, unit kinds are 0..5 and building kinds are 10 + kind.
 The same data as readable JSON (`RenderState`): `renderJson()`, for debugging.
 For the lab, what a script sees: `viewJson(seat)`, `seatMapInfo(seat)`, `suggestPlace(seat, "barracks")` -> `[x, y]`.
 `snapshot()` returns the bytes that `fromSnapshot` takes; handy for seeking backwards in a replay.
+
+## Check
+`./check.sh` plays three recorded matches in node, partly from a snapshot, and compares all hashes and the result with the native run.
+`wasm-opt` stays off: the version in Debian and Ubuntu breaks the module.

@@ -50,7 +50,7 @@ impl Bot {
             Style::Rush => &[(B::Barracks, 1, 0), (B::Barracks, 2, 0), (B::Barracks, 3, 9), (B::Barracks, 4, 11), (B::Pump, 1, 12), (B::Works, 1, 13), (B::Works, 2, 15)],
             Style::Rifle => &[(B::Barracks, 1, 6), (B::Barracks, 2, 9), (B::Barracks, 3, 12), (B::Barracks, 4, 13)],
             Style::Tank => &[(B::Barracks, 1, 8), (B::Pump, 1, 9), (B::Works, 1, 10), (B::Tower, 1, 10), (B::Pump, 2, 13), (B::Works, 2, 14), (B::Tower, 2, 14), (B::Works, 3, 16)],
-            Style::Relay => &[(B::Barracks, 1, 6), (B::Barracks, 2, 9), (B::Pump, 1, 10), (B::Skydock, 1, 11), (B::Works, 1, 13), (B::Pump, 2, 14), (B::Works, 2, 15)],
+            Style::Relay => &[(B::Barracks, 1, 6), (B::Barracks, 2, 9), (B::Pump, 1, 11), (B::Works, 1, 12), (B::Pump, 2, 13), (B::Works, 2, 14), (B::Skydock, 1, 15)],
         };
         let cap_t = match self.style { Style::Rush => if v.tick < 1500 { 11 } else { 16 }, Style::Rifle => 14, Style::Tank => 18, Style::Relay => 15 };
         let room = v.steam_cap as i32 - v.steam_used as i32;
@@ -73,7 +73,7 @@ impl Bot {
                 (B::Barracks, _) => U::Rifleman,
                 (B::Works, Style::Tank) => if self.roll(5) < 3 { U::Tank } else { U::Walker },
                 (B::Works, _) => if self.roll(3) == 0 { U::Tank } else { U::Walker },
-                (B::Skydock, _) => if army.iter().filter(|u| u.kind == U::Gyro).count() < 6 { U::Gyro } else { continue },
+                (B::Skydock, _) => if army.len() > 12 && army.iter().filter(|u| u.kind == U::Gyro).count() < 3 { U::Gyro } else { continue },
                 _ => continue,
             };
             let c = ar_sim::defs::unit(pick);
