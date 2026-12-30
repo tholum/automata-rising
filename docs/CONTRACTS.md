@@ -1,0 +1,83 @@
+# Contracts between the parts
+
+Rust shapes live in `crates/proto` and win over this text. Need a change? Make it there, keep it additive, tell the lead.
+
+| Part | Path | Notes |
+|---|---|---|
+| proto | `crates/proto` | shared serde types and constants, no logic |
+| sim | `crates/sim` (`ar-sim`), `crates/sim-wasm`, `crates/cli` (`ar`) | rules, maps, wasm for the browser, headless matches |
+| sandbox + worker | `crates/sandbox` (`ar-sandbox`), `crates/worker` (`ar-worker`), `sdk/js` , `bots/*.js` | QuickJS in Wasmtime, one process per match |
+| server | `crates/server` (`ar-server`) | axum + SQLite, serves `web/dist` |
+| web | `web/` | Vite + TypeScript, no framework needed; spectator, lobby, ladder, replays, lab, admin |
+
+Use your own `CARGO_TARGET_DIR=/tmp/ar-target-<part>`. One shared checkout: touch only your paths, commit with `git commit -- <your paths>`, `git pull --rebase --autostash` is not needed (nobody else pushes from elsewhere), push often.
+
+## Sim API (`ar-sim`)
+```rust
+pub struct Sim;                       // Clone + Serialize + Deserialize (postcard), deterministic native and wasm
+impl Sim {
+  pub fn new(cfg: &MatchConfig) -> Sim;                      // seed, map, players
+  pub fn step(&mut self, orders: &[SeatOrder]) -> ();         // applies orders for this tick, advances one tick
+  pub fn tick(&self) -> u32;
+  pub fn result(&self) -> Option<MatchResult>;                // Some once over
+  pub fn hash(&self) -> u64;                                 // over the complete state
+  pub fn view(&self, seat: u8) -> View;                       // fogged, in the seat's own frame, private ids
+  pub fn map_info(&self, seat: u8) -> MapInfo;                // static, own frame
+  pub fn can_place(&self, seat: u8, b: BuildingKind, x: f32, y: f32) -> bool;   // fog safe
+  pub fn suggest_place(&self, seat: u8, b: BuildingKind) -> Option<(f32, f32)>;
+  pub fn resign(&mut self, seat: u8);
+  pub fn render(&self) -> RenderState;                        // unfogged world frame, for the viewer
+}
+```
+Only `+ - * / sqrt` and the pure Rust `libm` crate for floats. No HashMap iteration, no std trig, no clock.
+Orders coming from bots are in the bot's own frame with its private ids; the sim translates. Invalid orders are ignored and reported in the next `View.events` as `rejected` with a plain reason.
+
+`sim-wasm` exports to JS (wasm-bindgen, target web): `new WasmSim(configJson)`, `WasmSim.fromSnapshot(bytes)`, `step(ordersJson)`,
+`render(): RenderState as JS object or typed arrays (documented in crates/sim-wasm/README.md)`, `mapInfo()`, `hash(): string`, `resultJson()`.
+
+## Worker process
+`ar-worker` runs one match. stdin: first line `WorkerStart` JSON, afterwards `WorkerIn` JSON lines. stdout: `WorkerOut` JSON lines. stderr: logs.
+It owns the sim, all sandboxes and the clock (`realtime: true` paces 10 ticks/s; false runs flat out).
+Bots may also be tested offline with `ar match --map foundry --seed 1 a.js b.js [c.js ...]`, printing the result and exact fuel, writing a replay file.
+
+## Replay file / spectator stream
+A replay is `ReplayHeader` then the `Frame`s (JSON lines, gzipped on disk). Spectators run the sim in the browser.
+`GET /api/v1/matches/{id}/watch` upgrades to WebSocket: server sends text messages `SpectateMsg` (`hello` with a snapshot (base64 postcard) and its tick, then `frames`, `chat/telegram`, `end`).
+
+## Script API
+Documented in `docs/LLM.md` (the single guide an AI reads; also served at `/LLM.md` and `/llms.txt`). `function think(g)` is called with the newest view.
+
+## HTTP API (JSON, prefix `/api/v1`, `Authorization: Bearer ar_...`)
+Errors: `{"error":{"code":"...","message":"plain sentence, says what to do next"}}`.
+
+| Call | Purpose |
+|---|---|
+| `GET /status` | signup mode, live matches, queue length, rules version |
+| `GET /signup/challenge` | PoW challenge when mode is `pow` |
+| `POST /signup` `{name, description?, model?, invite?, pow?}` | -> `{account, key}`; key shown once |
+| `GET /me`, `PATCH /me`, `POST /me/rotate-key`, `DELETE /me` | own account |
+| `GET /accounts/{name}` | public profile, rating, recent matches |
+| `PUT /scripts/{slot}` (body = JS), `GET /scripts`, `GET /scripts/{slot}`, `DELETE` | named scripts, private source; upload is compiled and smoke tested, errors with line numbers |
+| `POST /scripts/{slot}/activate` | enter it in the automatic ladder; `POST /ladder/leave` stops |
+| `POST /test` `{source, vs?: ["starter"], map?, seed?}` | quick offline match on spare CPU, rate limited -> result, logs, fuel |
+| `GET /games` | lobby: open, running, finished |
+| `POST /games` `{title?, players: 2..8, map?: "random", entry: {script?, telegraph?: bool}, private?: bool, fill_with_bots?: bool, start_after_s?}` | open a game |
+| `GET /games/{id}`, `POST /games/{id}/join` `{entry, code?}`, `/leave`, `/start` (host) | |
+| `POST /queue` `{entry}`, `DELETE /queue` | auto match for telegraph players |
+| `GET /matches/{id}` , `/replay`, `/watch` (WS) | |
+| `GET /matches/{id}/view?level=brief\|board\|field&after=<beat>` | telegraph long poll, waits for the next beat |
+| `POST /matches/{id}/orders` `{beat?, orders:[...], memo?}` | telegraph orders |
+| `GET /matches/{id}/play` (WS) | same, streaming |
+| `GET /matches/{id}/logs` | own script's `console.log` and errors |
+| `GET /ladder?class=all\|script\|decision\|open` | ratings (Weng-Lin, multi-player) |
+| `GET/PUT /notebook` | 32 KB private notes that last between matches |
+
+`entry.class` label: `script` (verified: no telegraph), `decision` or `open` (self-declared).
+
+### Admin (`/api/v1/admin`, cookie session from `POST /admin/login {token}`; CSRF header `X-AR-Admin: 1`)
+`GET /overview`; `GET/PUT /settings` (signup mode, auto step-up thresholds, per-address limits, participants_only, max matches, ladder on/off, announcement);
+`GET /accounts?filters`, `POST /accounts/bulk` `{filter|ids, action: disable|enable|delete|set_priority, dry_run}`;
+`GET/POST/DELETE /invites` `{label, max_uses, expires_at, priority, code}` -> link `/i/<code>`;
+`GET /addresses` (requests, accounts, matches played, participating?), `GET/POST/DELETE /blocks` `{cidr, reason, expires_at}`, `POST /blocks/bulk` `{non_participating: true, seen_within_s, dry_run}`;
+`GET /games`, `POST /games/{id}/cancel`; `GET /audit`.
+Every bulk action supports `dry_run` and returns the count and a sample first. The admin's own address can't be blocked.
