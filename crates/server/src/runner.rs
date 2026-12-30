@@ -543,13 +543,22 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             realtime: false,
         })
     };
-    let worker = {
-        let mut c = app.lock().unwrap();
-        if c.tests > 0 || c.live.values().filter(|l| !l.done).count() >= c.settings.max_matches {
+    // One test at a time. Others wait in line for a while before they are told to come back.
+    let mut waits = 0;
+    let worker = loop {
+        {
+            let mut c = app.lock().unwrap();
+            let live = c.live.values().filter(|l| !l.done).count();
+            if c.tests == 0 && live < c.settings.max_matches {
+                c.tests += 1;
+                break c.worker.clone();
+            }
+        }
+        waits += 1;
+        if waits > 100 {
             return fail(503, "All workers are busy. Try again shortly.");
         }
-        c.tests += 1;
-        c.worker.clone()
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
     let _slot = TestSlot(app.clone());
     let out = timeout(

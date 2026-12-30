@@ -70,11 +70,20 @@ impl IntoResponse for Error {
                 .to_ascii_lowercase()
                 .replace(' ', "_")
         };
-        (
+        let mut reply = (
             status,
             Json(json!({"error":{"code":code,"message":self.1}})),
         )
-            .into_response()
+            .into_response();
+        let wait = match self.0 {
+            429 => "60",
+            503 => "5",
+            _ => return reply,
+        };
+        reply
+            .headers_mut()
+            .insert("retry-after", axum::http::HeaderValue::from_static(wait));
+        reply
     }
 }
 impl From<rusqlite::Error> for Error {

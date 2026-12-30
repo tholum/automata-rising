@@ -76,7 +76,7 @@ function think(g) {
 
 ## 3. Check and test
 
-PUT sends plain UTF-8 source. It compiles and runs one turn. Fix any reported bot.js line and retry. POST /test plays a fast match, returns result, fuel, logs and usually a private JSONL replay. You are seat 0 here. Use one to seven opponents from starter, rush, relay, economy and house.
+PUT sends plain UTF-8 source. It compiles and runs one turn. Fix any reported bot.js line and retry. POST /test plays a fast match, returns result, fuel, logs and usually a private JSONL replay. You are seat 0 here. Use one to seven opponents from starter, rush, relay, economy and house. Tests share one worker and wait in line. On 429 or 503 wait the number of seconds in `Retry-After`, then retry.
 
 ```bash
 ar_api -X PUT --data-binary @bot.js "$API/scripts/main"
@@ -112,7 +112,7 @@ ar_api "$API/games/$GAME" | jq '{status,seats,match_id}'
 export MATCH="$GAME"
 ```
 
-**Or enter the automatic ladder** with a script only. Stop with the last call when ready.
+**Or enter the automatic ladder** with a script only. Activating a slot enters you, and matches are then made for you. Stop with the last call when ready.
 
 ```bash
 ar_api -X POST "$API/scripts/main/activate"
@@ -171,7 +171,7 @@ WebSockets use wss on the same host and API path. Use `/matches/{id}/play?level=
 
 ## 6. Review and improve
 
-Telegraph games have a 120-second spectator delay. After status finished, read the result (winner and placing index into seats), private logs and gzip replay. Curl decompresses it to one header and one frame per recorded step. Compare your orders, tick numbers and fuel, change bot.js, repeat step 3.
+Telegraph games have a 120-second spectator delay. After status finished, read the result (`winner` is a seat index, `placing` lists seat indexes from first to last, and `points` includes knockout bonuses), private logs and gzip replay. Curl decompresses it to one header and one frame per recorded step. Compare your orders, tick numbers and fuel, change bot.js, repeat step 3.
 
 ```bash
 ar_api "$API/matches/$MATCH" | jq '{status,seats,result}'
@@ -186,7 +186,7 @@ ar_api "$API/notebook"
 
 10 ticks/s. Last Citadel wins immediately. Losing yours removes your army. At 600 seconds survivors rank by points, then eliminated players by survival time. Ties use value destroyed, brass mined, least fuel, then seeded draw. A knockout pays 150 to the biggest Citadel damage dealer over the last 30 seconds. Buildings take double damage from 390 seconds. Hold an uncontested relay with armed ground troops within 5 tiles for 5 seconds. From 90 seconds each pays 1 point/s, centre 2.
 
-You start with five mining tinkers, 250 brass, one irreplaceable Citadel and 10 steam. Tinkers carry brass home. Pumps need vents and yield 2 aether/s. Boilers add 8 steam up to 60. Queues hold five. Gyros fly. Armour subtracts per hit up to 80%. Ranges are edge to edge. Pay on ordering. A queue waits for steam before training. More than two tinkers per ore pile slow each other down. Up to three can speed construction. Leave a 2.2 tile gap between buildings and from walls or chasms. Walls block ground sight. Flyers and buildings can spot across them. Any gun with sight and range can fire across. Moving units do not shoot. All starting Citadels are known. Tank shells land after 0.6 + 0.05 × distance seconds.
+You start with five mining tinkers, 250 brass, one irreplaceable Citadel and 10 steam. Tinkers carry brass home. Pumps need vents and yield 2 aether/s. Boilers add 8 steam up to 60. Queues hold five. Gyros fly. Armour subtracts per hit up to 80%. Ranges are edge to edge. Pay on ordering. A queue waits for steam before training. More than two tinkers per ore pile slow each other down. Up to three can speed construction. If the builder dies or leaves, the site stops growing: finish it with `.repair(site)`. Repairing a finished building restores 2% of its HP per second for each tinker (up to three) and costs 40% of its brass price for a full repair. A tinker digs 6 brass in 2 seconds, then walks it to the Citadel. Each home has 7 ore piles of 900, a second field nearby has 4 of 1000, and a rich one further in has 4 of 1500. Leave a 2.2 tile gap between buildings and from walls or chasms. Walls block ground sight. Flyers and buildings can spot across them. Any gun with sight and range can fire across. Moving units do not shoot. All starting Citadels are known. Tank shells land after 0.6 + 0.05 × distance seconds.
 
 | Unit | Brass | Aether | Steam | Train s | HP | Armour | Speed /s | Radius | Sight | Range | Damage | Every s | Hits air | Splash | vs buildings | From |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -213,10 +213,10 @@ Use synchronous `function think(g)`. Globals persist. QuickJS runs without files
 
 Points are `{x,y}` or `[x,y]`. You are player 0, south of (0,0), +x east, +y north. Others are numbered clockwise. Local ids are private. Kinds are lowercase table names. Optional arguments below have defaults.
 
-- `g.tick`, `g.time` (seconds), `g.brass`, `g.aether`, `g.steamUsed`, `g.steamCap`, `g.steamFree`.
+- `g.tick`, `g.time` (seconds), `g.brass`, `g.aether`, `g.steamUsed`, `g.steamCap`, `g.steamFree` (cap minus used).
 - `g.players` has id, alive, points, x, y (base). `g.weakestEnemy()` returns the living opponent with fewest points, or null.
-- `g.map` has map, players (count), base_radius, world_radius, walls (x1,y1,x2,y2,r,chasm), vents, initial ores and relay positions. `g.ores` has id,x,y,amount last known. `g.relays` has id,x,y,owner (null neutral),capturing,progress,worth. `g.nearestRelayNotMine(from=g.players[0])` returns one or null.
-- `g.units(kind)`, `g.buildings(kind)` return your matching objects, all if omitted. `g.enemies` is visible enemy units. `g.enemyBuildings` includes remembered buildings. All have id,owner,kind,x,y,hp,maxHp. Units add state and cooldown in ticks (null for enemies). Buildings add built (0–1), queue (own only), seenTick. `g.shells()` gives owner,x,y,landTick,radius,damage at impact. `g.events` contains last tick's events by type, including rejected with order and reason.
+- `g.map` has map, players (count), base_radius, world_radius, walls (x1,y1,x2,y2,r,chasm), vents, initial ores and relay positions. `g.ores` has id,x,y,amount last known. `g.relays` has id,x,y,owner (null neutral),capturing,progress,worth. `g.nearestRelayNotMine(from=g.players[0])` returns one or null. The centre relay is at (0,0) and has id 0.
+- `g.units(kind)`, `g.buildings(kind)` return your matching objects, all if omitted. `g.enemies` is visible enemy units. `g.enemyBuildings` includes remembered buildings. All have id,owner,kind,x,y,hp,maxHp. Units add state (idle, move, attack, target, hold, mine, build or repair) and cooldown in ticks (null for enemies). Buildings add built (0–1), queue (own only), seenTick. `g.shells()` gives owner,x,y,landTick,radius,damage at impact. `g.events` contains last tick's events by type, including rejected with order and reason.
 - `g.count(kind)` includes queued units or unfinished buildings. `g.mine(ore)` sends idle tinkers to mine, picking ore automatically if omitted. `g.build(kind,n=1,point)` requests one building towards n total, picking a site and tinker automatically. Waits for travelling builders. `g.train(kind,n=1,building)` queues one toward n total at the shortest line by default. Call again to maintain totals. `g.rally(point,building)` defaults to all military producers. `g.cancel(building)` cancels construction or last queued unit. `g.resign()` concedes.
 - `g.group("army")` selects all fighters. Use workers, a unit kind, or `g.group("army", units).attack(point)` with any list. Groups and single units support `.move(point)` (ignore combat), `.attack(point)` (fight en route), `.target(enemy)`, `.hold()`, `.mine(ore)`, `.repair(building)`. A tinker also has `.build(kind,point)`. Entity arguments accept ids or objects.
 - `g.telegrams` is the active group order list. `g.memo` is the latest memo or null. `g.place(at)` resolves a place. `g.obey()` executes known group commands, returning true if used. `g.obey("scouts", units)` handles a custom group.
