@@ -148,6 +148,27 @@ pub fn spawn(path: &Path, check_only: bool) -> io::Result<Child> {
     };
     let files = [open(&path)?, open(Path::new("/usr/lib/x86_64-linux-gnu"))?];
     let rules = filter();
+    // A small host or systemd unit can have lower hard limits. Raising one
+    // would need CAP_SYS_RESOURCE, and the service has no capabilities.
+    let mut limits = [
+        (RLIMIT_AS, 1536 * 1024 * 1024),
+        // Per real uid (a developer desktop can already have thousands of threads).
+        // The dedicated production uid also has systemd TasksMax=96.
+        (RLIMIT_NPROC, 8192),
+        (RLIMIT_NOFILE, 64),
+        (RLIMIT_FSIZE, 0),
+        (RLIMIT_CORE, 0),
+        (RLIMIT_CPU, 660),
+    ];
+
+    for (resource, n) in &mut limits {
+        let mut inherited = rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        check(unsafe { getrlimit(*resource, &mut inherited) } as i64)?;
+        *n = (*n).min(inherited.rlim_max);
+    }
     unsafe {
         cmd.pre_exec(move || {
             check(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as i64)?;
@@ -158,16 +179,7 @@ pub fn spawn(path: &Path, check_only: bool) -> io::Result<Child> {
                 u32::MAX,
                 CLOSE_RANGE_CLOEXEC,
             ))?;
-            for (resource, n) in [
-                (RLIMIT_AS, 1536 * 1024 * 1024),
-                // Per real uid (a developer desktop can already have thousands of threads).
-                // The dedicated production uid also has systemd TasksMax=96.
-                (RLIMIT_NPROC, 8192),
-                (RLIMIT_NOFILE, 64),
-                (RLIMIT_FSIZE, 0),
-                (RLIMIT_CORE, 0),
-                (RLIMIT_CPU, 660),
-            ] {
+            for (resource, n) in limits {
                 check(setrlimit(
                     resource,
                     &rlimit {
