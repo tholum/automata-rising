@@ -1,6 +1,8 @@
 // Complete Arena spectator & replay controller (reusable full-screen or embedded on Home/Lab).
 
 import { api, getApiKey } from '../api';
+import { modelDetail, modelLine } from '../declared';
+import type { Declared } from '../types';
 import { createEmblemSvg, seatPalette } from '../palette';
 import { navigate } from '../router';
 import { createSimFromConfig, createSimFromSnapshot, type SimHandle } from '../sim/bridge';
@@ -134,8 +136,9 @@ export class ArenaView {
   private resultBannerEl!: HTMLElement;
   private demoControlsEl?: HTMLElement;
 
+  private declared = new Map<string, Declared>();
   private boardFor: ReplayHeader | null = null;
-  private boardRows: Array<{ name: string; row: HTMLElement; meta: HTMLElement; pts: HTMLElement; win: HTMLElement; gauge: HTMLElement; fill: HTMLElement; place: number }> = [];
+  private boardRows: Array<{ name: string; detail: string; row: HTMLElement; meta: HTMLElement; pts: HTMLElement; win: HTMLElement; gauge: HTMLElement; fill: HTMLElement; place: number }> = [];
 
   // Pointer & touch gesture state
   private pointers = new Map<number, { x: number; y: number }>();
@@ -598,11 +601,24 @@ export class ArenaView {
     this.advanceSimSilently(jump);
   }
 
+  /** Which models wrote and run each bot. A match without this still plays. */
+  private async loadDeclared(matchId: string): Promise<void> {
+    try {
+      const game = await api.game(matchId);
+      if (this.disposed) return;
+      this.declared = new Map(game.seats.map((s) => [s.name, s]));
+      this.boardFor = null;
+    } catch {
+      /* Not declared, or not visible to this viewer. */
+    }
+  }
+
   private async startReplay(matchId: string, startTick?: number): Promise<void> {
     this.isLive = false;
     this.modeBadgeEl.className = 'badge badge-replay';
     this.modeBadgeEl.textContent = 'LOADING REPLAY…';
     try {
+      void this.loadDeclared(matchId);
       const { header, frames, rawConfigJson } = await api.fetchReplay(matchId);
       if (this.disposed) return;
       this.rawConfigJson = rawConfigJson;
@@ -643,6 +659,7 @@ export class ArenaView {
     this.modeBadgeEl.className = 'badge badge-live';
     this.modeBadgeEl.textContent = 'CONNECTING…';
 
+    void this.loadDeclared(matchId);
     const url = api.watchWsUrl(matchId);
     let opened = false;
     const key = getApiKey();
@@ -1067,7 +1084,7 @@ export class ArenaView {
       r.fill.style.width = `${pct}%`;
       r.fill.className = `sb-gauge-fill ${load > 1 ? 'gauge-over' : load > 0.72 ? 'gauge-high' : 'gauge-ok'}`;
       r.gauge.title = `Script thinking fuel: ${pct}%`;
-      r.row.title = `Click to follow ${r.name} · Brass ${p.brass} · Aether ${p.aether} · Steam ${p.steam_used}/${p.steam_cap}`;
+      r.row.title = `Click to follow ${r.name}${r.detail ? ` · ${r.detail}` : ''} · Brass ${p.brass} · Aether ${p.aether} · Steam ${p.steam_used}/${p.steam_cap}`;
     });
   }
 
@@ -1079,6 +1096,9 @@ export class ArenaView {
     this.scoreboardEl.classList.toggle('sb-compact', players >= 5);
     for (let seat = 0; seat < players; seat++) {
       const name = this.header?.names[seat] ?? `Bot ${seat + 1}`;
+      const about = this.declared.get(name);
+      const models = modelLine(about);
+      const detail = modelDetail(about);
       const meta = el('span', { class: 'sb-meta mono' });
       const pts = el('span', { class: 'sb-pts mono' }, '0');
       const win = el('span', { class: 'sb-win mono', title: 'Estimated chance to win' });
@@ -1097,11 +1117,11 @@ export class ArenaView {
         },
         el('span', { class: 'sb-stripe', style: { backgroundColor: seatPalette(seat).hex } }),
         createEmblemSvg(seat, 14),
-        el('span', { class: 'sb-main' }, el('span', { class: 'sb-name' }, name), meta),
+        el('span', { class: 'sb-main' }, el('span', { class: 'sb-name' }, name), meta, models ? el('span', { class: 'sb-models' }, models) : null),
         win,
         el('span', { class: 'sb-right' }, pts, gauge)
       );
-      this.boardRows.push({ name, row, meta, pts, win, gauge, fill, place: -1 });
+      this.boardRows.push({ name, detail, row, meta, pts, win, gauge, fill, place: -1 });
       this.scoreboardEl.appendChild(row);
     }
   }

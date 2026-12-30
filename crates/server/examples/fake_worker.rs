@@ -21,6 +21,23 @@ fn probe(paths: &str) {
         assert_eq!(libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0), -1);
         // Signal zero checks permission without sending a signal.
         assert_eq!(libc::kill(libc::getppid(), 0), -1);
+        // Neither the server's limits nor its signals may be reached.
+        let parent = libc::getppid();
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(
+            libc::prlimit(parent, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit),
+            -1
+        );
+        assert_eq!(
+            libc::prlimit(0, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit),
+            0
+        );
+        assert_eq!(libc::fcntl(0, libc::F_SETOWN, parent), -1);
+        assert_eq!(libc::fcntl(0, 10, libc::SIGUSR1), -1); // F_SETSIG
+        let flags = libc::fcntl(0, libc::F_GETFL);
+        assert!(flags >= 0);
+        assert_eq!(libc::fcntl(0, libc::F_SETFL, flags | libc::O_ASYNC), -1);
+        assert_eq!(libc::fcntl(0, libc::F_SETFL, flags), 0);
         assert_eq!(libc::syscall(libc::SYS_execve, 0, 0, 0), -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
     }

@@ -3,6 +3,9 @@
 .arena-shell .sb-row { flex-shrink: 0; min-height: 0; }
 .arena-shell .arena-left-col { overflow: hidden; }
 
+.sb-models { font-size: 0.66rem; color: var(--ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-compact .sb-models { display: none; }
+
 .arena-shell .sb-compact { width: 206px; gap: 2px; }
 .arena-embedded .sb-compact { width: 186px; }
 .sb-compact .sb-row { height: 27px; padding: 0 8px 0 9px; gap: 6px; }

@@ -3,12 +3,24 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseReplayJsonl } from './api';
+import { modelDetail, modelField, modelLine, modelList } from './declared';
 import { PLAYER_PALETTE } from './palette';
 import { leadingZeroBits, sha256String, solvePowChunk, verifyPow } from './pow';
 import { parseRoute } from './router';
 import { decodeWasmRender } from './sim/bridge';
 import { MockSim } from './sim/mockSim';
 import type { MapKind } from './types';
+
+describe('Declared models', () => {
+  it('tells undeclared, none and several models apart, and survives a form', () => {
+    expect([null, [], ['A 1', 'B 2']].map(modelList)).toEqual(['—', 'None', 'A 1, B 2']);
+    expect([null, [], ['A 1', 'B 2']].map(modelField)).toEqual(['', 'none', 'A 1, B 2']);
+    expect(modelLine({ written_by: ['A'], run_by: [] })).toBe('Written by A');
+    expect(modelLine({ written_by: ['A'], run_by: ['B', 'C'] })).toBe('Run by B, C');
+    expect(modelLine({})).toBe('');
+    expect(modelDetail({ version: '2', written_by: ['A'], run_by: [] })).toBe('Version 2 · Written by: A · Run by: None');
+  });
+});
 
 describe('Proof of Work (SHA-256 + decimal nonce)', () => {
   it('computes standard SHA-256 vector for empty string and "abc"', () => {

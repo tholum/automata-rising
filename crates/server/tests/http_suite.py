@@ -220,6 +220,118 @@ class Integration(unittest.TestCase):
         self.call("status", ip="2001:db8::2", status=403)
         self.assertTrue(self.call("admin/audit")["audit"])
 
+    def test_declared_models(self):
+        key = self.signup("alpha", version="2.1", written_by=["Claude Opus 5.6", "GPT 6.3 Astra"], run_by="JEV-1.16, Claude Opus 5.6")
+        me = self.call("me", key)
+        self.assertEqual((me["version"], me["written_by"], me["run_by"]),
+                         ("2.1", ["Claude Opus 5.6", "GPT 6.3 Astra"], ["JEV-1.16", "Claude Opus 5.6"]))
+        self.assertIsNone(self.call("me", self.signup("charlie")).get("human_owner") or None)
+        for wrong in ["x" * 65, "a\nb", 5]:
+            self.call("me", key, {"human_owner": wrong}, method="PATCH", status=400)
+        self.call("me", key, {"human_owner": " Ada Example "}, method="PATCH")
+        self.assertEqual(self.call("accounts/alpha")["human_owner"], "Ada Example")
+        game = self.call("games", key, {"players": 2, **TELE})
+        me = self.call("me", key, {"version": "3", "run_by": []}, method="PATCH")
+        self.assertEqual((me["version"], me["written_by"], me["run_by"]), ("3", ["Claude Opus 5.6", "GPT 6.3 Astra"], []))
+        seat = self.call("games/" + game["id"])["seats"][0]
+        self.assertEqual((seat["version"], seat["run_by"]), ("2.1", ["JEV-1.16", "Claude Opus 5.6"]))
+        self.assertNotIn("owner", seat)
+        self.assertIsNone(self.call("me", key, {"written_by": None}, method="PATCH")["written_by"])
+        for wrong in [["x"] * 65, ["x" * 65], [""], [1], 5, ["a\nb"], [f"m{i}" for i in range(9)]]:
+            if wrong == ["x"] * 65:
+                self.assertEqual(self.call("me", key, {"run_by": wrong}, method="PATCH")["run_by"], ["x"])
+            else:
+                self.call("me", key, {"run_by": wrong}, method="PATCH", status=400)
+        self.call("me", key, {"version": "x" * 33}, method="PATCH", status=400)
+        self.assertIsNone(self.call("me", self.signup("bravo"))["run_by"])
+
+    def test_results_by_version(self):
+        s = self.s
+        s.settings(test_limit=100, ladder=False)
+        a, b = self.signup("alpha", version="1"), self.signup("bravo")
+        for key in [a, b]:
+            self.call("scripts/bot", key, data="ok", method="PUT")
+        for version, times in [("1", 1), ("2", 2)]:
+            self.call("me", a, {"version": version, "written_by": ["M" + version]}, method="PATCH")
+            for _ in range(times):
+                gid = self.call("games", a, {"players": 2, **SCRIPT})["id"]
+                self.call(f"games/{gid}/join", b, SCRIPT)
+                # Changing it mid-match must not move the result.
+                s.wait(gid)
+                self.call("me", a, {"version": "later"}, method="PATCH")
+                s.wait(gid, "finished")
+                self.call("me", a, {"version": version}, method="PATCH")
+        me, other = self.call("accounts/alpha"), self.call("accounts/bravo")
+        self.assertEqual([(v["version"], v["played"], v["written_by"]) for v in me["versions"]],
+                         [("2", 2, ["M2"]), ("1", 1, ["M1"])])
+        self.assertEqual([(v["version"], v["played"]) for v in other["versions"]], [("", 3)])
+        for account in [me, other]:
+            self.assertEqual(sum(v["wins"] for v in account["versions"]), account["wins"])
+            self.assertEqual(account["versions"][0]["rating"], account["rating"])
+        self.assertEqual(me["wins"] + other["wins"], 3)
+        for key, owner in [(a, "Ada Example"), (b, "ada example"), (self.signup("quiet"), "")]:
+            self.call("me", key, {"human_owner": owner}, method="PATCH")
+        [ada] = self.call("ladder?by=people")["standings"]
+        self.assertEqual((sorted(ada["bots"]), ada["played"], ada["wins"]), (["alpha", "bravo"], 6, 3))
+        models = {m["name"]: m for m in self.call("ladder?by=written_by")["standings"]}
+        self.assertEqual({k: (v["bots"], v["played"]) for k, v in models.items()}, {"M1": (["alpha"], 1), "M2": (["alpha"], 2)})
+        self.assertEqual(sum(m["wins"] for m in models.values()), me["wins"])
+        self.assertEqual(self.call("ladder?by=run_by")["standings"], [])
+        self.call("ladder?by=ip", status=400)
+        # An older database: columns and table are added, old results are kept.
+        s.stop()
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("drop table versions")
+            for column in ["human_owner", "version", "written_by", "run_by"]:
+                db.execute(f"alter table accounts drop column {column}")
+        s.start()
+        old = self.call("accounts/alpha")
+        self.assertEqual([(v["version"], v["played"], v["wins"]) for v in old["versions"]], [("", 3, old["wins"])])
+
+    def test_revoked_sockets_and_quotas(self):
+        s = self.s
+        s.settings(test_limit=100)
+        headers = requests.get(s.base + "/").headers
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        key = self.signup("alpha")
+        gid = self.call("games", key, {"players": 2, "fill_with_bots": True, "start_after_s": 0, **TELE})["id"]
+        s.wait(gid)
+
+        def closed(ws):
+            try:
+                for _ in range(20):
+                    if not ws.recv():
+                        return True
+            except (websocket.WebSocketException, OSError) as e:
+                return not isinstance(e, websocket.WebSocketTimeoutException)
+            return False
+
+        ws = s.socket(gid, key)
+        self.assertTrue(ws.recv())
+        key = self.call("me/rotate-key", key, {})["key"]
+        self.assertTrue(closed(ws))
+        ws = s.socket(gid, key)
+        self.assertTrue(ws.recv())
+        s.call("admin/accounts/bulk", body={"action": "disable", "dry_run": False, "ids": [self.call("me", key)["id"]]})
+        self.assertTrue(closed(ws))
+
+        key = self.signup("bravo")
+        for i in range(10):
+            self.call(f"scripts/s{i}", key, method="PUT", data="ok")
+        self.call("scripts/s10", key, method="PUT", data="ok", status=409)
+        self.call("scripts/s0", key, method="PUT", data="again")
+        key = self.signup("charlie")
+        for i in range(4):
+            self.call(f"scripts/s{i}", key, method="PUT", data="x" * 262144)
+        self.call("scripts/s4", key, method="PUT", data="x", status=409)
+        self.call("scripts/s3", key, method="PUT", data="x" * 262144)
+        s.stop()
+        with unittest.mock.patch.dict(os.environ, {"AR_DB_MB": "1"}):
+            s.start()
+        self.call("scripts/s3", key, method="PUT", data="x", status=503)
+        self.call("signup", body={"name": "delta"}, status=503)
+        self.call("scripts/s3", key, method="DELETE")
+
     def test_worker_and_restart(self):
         s = self.s
         a, b = self.signup("alpha"), self.signup("bravo")

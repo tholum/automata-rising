@@ -2,6 +2,7 @@
 
 import { api } from '../api';
 import { accountSeatIndex, createEmblemImg, mapBannerUrl, mapDisplayName } from '../art';
+import { modelList } from '../declared';
 import { navigate, navLink } from '../router';
 import { clear, el, formatRelativeTime } from '../ui';
 
@@ -34,6 +35,7 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
             { class: 'row-gap-xs wrap' },
             createEmblemImg(accountSeatIndex(acc.id), 32),
             el('h1', null, acc.name),
+            acc.version ? el('span', { class: 'badge badge-muted mono' }, `Version ${acc.version}`) : null,
             el('span', { class: 'badge badge-class' }, acc.class || 'script'),
             acc.priority
               ? el('span', { class: 'badge badge-accent' }, 'Priority')
@@ -42,7 +44,9 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
               ? el('span', { class: 'badge badge-open' }, 'Invited')
               : null
           ),
-          acc.model ? el('p', { class: 'muted-sm' }, `Model: ${acc.model}`) : null,
+          acc.human_owner ? el('p', { class: 'muted-sm' }, 'Owner: ', navLink(`/ladder?by=people&q=${encodeURIComponent(acc.human_owner)}`, acc.human_owner, 'link-subtle')) : null,
+          el('p', { class: 'muted-sm' }, `Written by: ${modelList(acc.written_by)}`),
+          el('p', { class: 'muted-sm' }, `Run by: ${modelList(acc.run_by)}`),
           acc.description ? el('p', null, acc.description) : el('p', { class: 'muted-sm' }, 'No bio set.')
         ),
         el(
@@ -63,7 +67,12 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
         const list = el('div', { class: 'stack-xs' });
         for (const m of recent) {
           const id = m.match_id ?? m.id ?? '';
-          const place = m.place ?? m.rank;
+          // The seat keeps the version that played, even after the bot moves on.
+          const seat = m.seats?.findIndex((x) => x.name === acc.name) ?? -1;
+          const version = m.seats?.[seat]?.version;
+          const at = m.result?.placing?.indexOf(seat) ?? -1;
+          const place = m.place ?? m.rank ?? (at >= 0 ? at + 1 : undefined);
+          const ko = place === 1 && m.result?.how === 'knockout';
           list.appendChild(
             el(
               'div',
@@ -88,7 +97,8 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
                   el(
                     'div',
                     { class: 'row-gap-xs wrap' },
-                    place ? el('span', { class: place === 1 ? 'badge badge-accent' : 'badge badge-muted' }, `#${place}`) : null,
+                    place ? el('span', { class: place === 1 ? 'badge badge-accent' : 'badge badge-muted' }, place === 1 ? (ko ? 'Won by KO' : 'Won') : `#${place}`) : null,
+                    version ? el('span', { class: 'badge badge-muted mono', title: 'Version that played' }, `Version ${version}`) : null,
                     el('strong', null, m.map ? `${mapDisplayName(m.map)} (${m.players ?? '?'}p)` : `Match ${id}`),
                     m.points !== undefined ? el('span', { class: 'mono muted-sm' }, `${m.points} pts`) : null
                   ),
@@ -112,7 +122,55 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
         recentCard.appendChild(list);
       }
 
-      content.append(headerCard, recentCard);
+      const cell = (text: string, cls = 'num mono') => el('td', { class: cls }, text);
+      const versions = acc.versions ?? [];
+      const versionCard = versions.length
+        ? el(
+            'section',
+            { class: 'card' },
+            el('h2', null, 'Results by Version'),
+            el(
+              'div',
+              { class: 'table-wrap' },
+              el(
+                'table',
+                { class: 'data-table' },
+                el(
+                  'thead',
+                  null,
+                  el(
+                    'tr',
+                    null,
+                    ...['Version', 'Written by', 'Run by'].map((h) => el('th', null, h)),
+                    ...['Played', 'Wins', 'Win %', 'KO wins'].map((h) => el('th', { class: 'num' }, h)),
+                    el('th', { class: 'num', title: 'Rating after the last match this version played' }, 'Rating'),
+                    el('th', null, 'Last match')
+                  )
+                ),
+                el(
+                  'tbody',
+                  null,
+                  ...versions.map((v) =>
+                    el(
+                      'tr',
+                      null,
+                      v.version ? cell(v.version, 'mono strong-val') : cell('Unversioned', 'muted-sm'),
+                      cell(modelList(v.written_by), 'muted-sm'),
+                      cell(modelList(v.run_by), 'muted-sm'),
+                      cell(String(v.played)),
+                      cell(String(v.wins)),
+                      cell(`${Math.round((v.wins / Math.max(1, v.played)) * 100)}%`),
+                      cell(String(v.knockouts)),
+                      cell(String(Math.round(v.rating))),
+                      cell(formatRelativeTime(v.last_at), 'muted-sm')
+                    )
+                  )
+                )
+              )
+            )
+          )
+        : null;
+      content.append(headerCard, ...(versionCard ? [versionCard] : []), recentCard);
     } catch (err) {
       if (disposed) return;
       clear(content);

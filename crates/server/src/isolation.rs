@@ -48,7 +48,30 @@ fn filter() -> Vec<sock_filter> {
         ins(0x20, 16, 0, 0),
         ins(0x45, CLONE_THREAD as u32, 0, 1),
         ins(6, SECCOMP_RET_ALLOW, 0, 0),
+        // prlimit64 reaches every process of the same uid, the server included.
+        // Pid zero means the caller. The kernel only reads the low 32 bits.
+        ins(0x15, SYS_prlimit64 as u32, 0, 4),
+        ins(0x20, 16, 0, 0),
+        ins(0x15, 0, 0, 1),
+        ins(6, SECCOMP_RET_ALLOW, 0, 0),
+        ins(6, SECCOMP_RET_ERRNO | EPERM as u32, 0, 0),
     ];
+    // fcntl can point pipe signals at another process (F_SETOWN, F_SETSIG,
+    // O_ASYNC). Permit only plain descriptor work.
+    let plain = [F_DUPFD, F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL];
+    v.push(ins(0x15, SYS_fcntl as u32, 0, 2 * plain.len() as u8 + 6));
+    v.push(ins(0x20, 24, 0, 0));
+    for command in plain {
+        v.push(ins(0x15, command as u32, 0, 1));
+        v.push(ins(6, SECCOMP_RET_ALLOW, 0, 0));
+    }
+    v.extend([
+        ins(0x15, F_SETFL as u32, 0, 3),
+        ins(0x20, 32, 0, 0),
+        ins(0x45, O_ASYNC as u32, 1, 0),
+        ins(6, SECCOMP_RET_ALLOW, 0, 0),
+        ins(6, SECCOMP_RET_ERRNO | EPERM as u32, 0, 0),
+    ]);
     // Explicit allow list. In particular no network, signal send, namespace,
     // kernel instrumentation, cross-process access, io_uring or filesystem mutation.
     for n in [
@@ -73,7 +96,6 @@ fn filter() -> Vec<sock_filter> {
         SYS_readlink,
         SYS_readlinkat,
         SYS_getcwd,
-        SYS_fcntl,
         SYS_mmap,
         SYS_mprotect,
         SYS_mremap,
@@ -118,7 +140,6 @@ fn filter() -> Vec<sock_filter> {
         SYS_uname,
         SYS_sysinfo,
         SYS_getrlimit,
-        SYS_prlimit64,
         SYS_prctl,
         SYS_arch_prctl,
         SYS_execve,

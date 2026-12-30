@@ -1,4 +1,5 @@
 import type {
+  Standing,
   Account,
   AdminAddress,
   AdminAuditEntry,
@@ -150,14 +151,17 @@ export const api = {
   signup: (body: {
     name: string;
     description?: string;
-    model?: string;
+    human_owner?: string;
+    version?: string;
+    written_by?: string;
+    run_by?: string;
     invite?: string;
     pow?: { challenge: string; nonce: string };
   }) => request<SignupResponse>('/signup', { method: 'POST', body, auth: false }),
 
   me: () => request<Account>('/me'),
 
-  patchMe: (body: { description?: string; model?: string }) =>
+  patchMe: (body: { description?: string; human_owner?: string; version?: string; written_by?: string; run_by?: string }) =>
     request<Account>('/me', { method: 'PATCH', body }),
 
   rotateKey: () => request<{ key: string }>('/me/rotate-key', { method: 'POST' }),
@@ -169,6 +173,9 @@ export const api = {
 
   account: (name: string) =>
     request<Account>(`/accounts/${encodeURIComponent(name)}`, { auth: false }),
+
+  standings: (by: 'people' | 'written_by' | 'run_by') =>
+    request<{ standings: Standing[] }>(`/ladder?by=${by}`, { auth: false }),
 
   ladder: (cls: EntryClass = 'all') =>
     request<{ ladder: Account[] }>(`/ladder?class=${encodeURIComponent(cls)}`, { auth: false }),

@@ -1,10 +1,62 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,model,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Declared {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub written_by: Option<Vec<String>>,
+    #[serde(default)]
+    pub run_by: Option<Vec<String>>,
+}
+const MAX_SLOTS: usize = 10;
+const MAX_ACCOUNT_SOURCE: usize = 1024 * 1024;
 pub fn name_ok(s: &str, min: usize) -> bool {
     (min..=32).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+/// The person behind the bot, as they want to be shown. Public and not verified.
+fn human(b: &V) -> Result<&str> {
+    let name = field(b, "human_owner", 128)?.trim();
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return fail(400, "Send human_owner as one line of up to 64 characters.");
+    }
+    Ok(name)
+}
+/// Self-declared model names: a list, or text separated by commas. Null means
+/// not declared. An empty list means that no model was used.
+fn models(b: &V, k: &str) -> Result<Option<String>> {
+    let hint = || {
+        bad(&format!(
+        "Send {k} as a list of up to 8 model names of 1 to 64 characters. Use [] for none and null for not declared."))
+    };
+    let names: Vec<&str> = match b.get(k) {
+        None | Some(V::Null) => return Ok(None),
+        Some(V::String(s)) if s.trim().eq_ignore_ascii_case("none") => vec![],
+        Some(V::String(s)) if s.trim().is_empty() => return Ok(None),
+        Some(V::String(s)) => s.split(',').collect(),
+        Some(V::Array(a)) => a
+            .iter()
+            .map(V::as_str)
+            .collect::<Option<_>>()
+            .ok_or_else(hint)?,
+        _ => return Err(hint()),
+    };
+    let mut out: Vec<&str> = vec![];
+    for name in names.iter().map(|n| n.trim()) {
+        if !(1..=64).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return Err(hint());
+        }
+        if !out.contains(&name) {
+            out.push(name)
+        }
+    }
+    if out.len() > 8 {
+        return Err(hint());
+    }
+    Ok(Some(json!(out).to_string()))
 }
 pub fn auth(id: Option<i64>) -> Result<i64> {
     id.ok_or_else(|| {
@@ -98,9 +150,10 @@ impl Core {
                 }
             }
         }
+        self.storage_room()?;
         let key = format!("ar_{}", token());
         let tx = self.db.transaction()?;
-        tx.execute("insert into accounts(name,key_hash,description,model,priority,ip,created_at) values(?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"model",128)?,priority.unwrap_or(false),ip.to_string(),now()])?;
+        tx.execute("insert into accounts(name,key_hash,description,human_owner,version,written_by,run_by,priority,ip,created_at) values(?,?,?,?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,human(b)?,field(b,"version",32)?,models(b,"written_by")?,models(b,"run_by")?,priority.unwrap_or(false),ip.to_string(),now()])?;
         let id = tx.last_insert_rowid();
         let game = if priority.is_some() {
             redeem(&tx, id, code)?
@@ -124,6 +177,12 @@ impl Core {
  if let Ok(game)=serde_json::from_str::<Game>(&s?){if !game.private{recent.push(game.public(None))}}
  }
         v["recent"] = json!(recent);
+        v["versions"] = json!(rows(
+            &self.db,
+            "select version,played,wins,knockouts,round(rating,3) rating,written_by,run_by,first_at,last_at
+             from versions where owner=? order by last_at desc,rowid desc limit 50",
+            [id],
+        )?);
         if own {
             let game = self.game_for(id);
             v["game_id"] = json!(game.map(|g| &g.id));
@@ -161,7 +220,22 @@ impl Core {
             ("GET", ["me"]) => self.profile(auth(user)?, true)?,
             ("PATCH", ["me"]) => {
                 let id = auth(user)?;
-                self.db.execute("update accounts set description=coalesce(?,description),model=coalesce(?,model) where id=?",params![b.get("description").map(|_|field(b,"description",1024)).transpose()?,b.get("model").map(|_|field(b,"model",128)).transpose()?,id])?;
+                let written_by = models(b, "written_by")?;
+                let run_by = models(b, "run_by")?;
+                self.db.execute(
+                    "update accounts set description=coalesce(?,description),human_owner=coalesce(?,human_owner),version=coalesce(?,version),
+                     written_by=iif(?,?,written_by),run_by=iif(?,?,run_by) where id=?",
+                    params![
+                        b.get("description").map(|_| field(b, "description", 1024)).transpose()?,
+                        b.get("human_owner").map(|_| human(b)).transpose()?,
+                        b.get("version").map(|_| field(b, "version", 32)).transpose()?,
+                        b.get("written_by").is_some(),
+                        written_by,
+                        b.get("run_by").is_some(),
+                        run_by,
+                        id
+                    ],
+                )?;
                 self.profile(id, true)?
             }
             ("DELETE", ["me"]) => {
@@ -191,6 +265,7 @@ impl Core {
                 json!({"text":self.db.query_row("select notebook from accounts where id=?",[auth(user)?],|r|r.get::<_,String>(0))?})
             }
             ("PUT", ["notebook"]) => {
+                self.storage_room()?;
                 self.db.execute(
                     "update accounts set notebook=? where id=?",
                     params![field(b, "text", 32768)?, auth(user)?],
@@ -234,6 +309,9 @@ impl Core {
                 )?;
                 ok()
             }
+            ("GET", ["ladder"]) if q.contains_key("by") => {
+                json!({"standings":self.standings(&q["by"])?})
+            }
             ("GET", ["ladder"]) => {
                 let class = q.get("class").map(String::as_str).unwrap_or("all");
                 json!({"ladder":rows(&self.db,&format!("select {PROFILE} from accounts where disabled=0 and (played>0 or active_script is not null) and (?1='all' or class=?1) order by rating desc,played desc,id limit 200"),[class])?})
@@ -241,6 +319,81 @@ impl Core {
             _ => return Ok(None),
         };
         Ok(Some(out))
+    }
+    /// True while this key still belongs to an enabled account.
+    pub fn key_valid(&self, id: Option<i64>, digest: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "select exists(select 1 from accounts where id=? and key_hash=? and not disabled)",
+            )?
+            .query_row(params![id, digest], |r| r.get(0))?)
+    }
+    /// Refuse writes that strangers can repeat once the database is large.
+    /// Pages freed by deletions count as room again.
+    pub fn storage_room(&self) -> Result<()> {
+        let used: i64 = self.db.query_row(
+            "select (page_count-freelist_count)*page_size from pragma_page_count,pragma_freelist_count,pragma_page_size",
+            [],
+            |r| r.get(0),
+        )?;
+        if used >= self.db_cap {
+            return fail(503, "Storage is full. Ask the operator to clear space.");
+        }
+        Ok(())
+    }
+    pub fn script_room(&self, id: i64, slot: &str, len: usize) -> Result<()> {
+        self.storage_room()?;
+        let (slots, bytes): (usize, usize) = self.db.query_row(
+            "select count(*),coalesce(sum(octet_length(source)),0) from scripts where owner=? and slot<>?",
+            params![id, slot],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if slots >= MAX_SLOTS || bytes + len > MAX_ACCOUNT_SOURCE {
+            return fail(
+                409,
+                "Keep at most 10 script slots and 1 MiB of source. Delete a slot first.",
+            );
+        }
+        Ok(())
+    }
+    /// Totals for people or models. Models are counted from the version that
+    /// played, so a bot that changes models does not move its old results.
+    fn standings(&self, by: &str) -> Result<Vec<V>> {
+        // One row per bot and name first, so that a bot is listed once.
+        let source = match by {
+            "people" => "select a.human_owner name,a.name bot,a.played played,a.wins wins,
+                  (select coalesce(sum(knockouts),0) from versions where owner=a.id) knockouts,a.mu-3*a.sigma rating
+                 from accounts a where not a.disabled and a.human_owner<>''",
+            "written_by" | "run_by" => &format!(
+                "select m.value name,a.name bot,sum(v.played) played,sum(v.wins) wins,
+                  sum(v.knockouts) knockouts,max(v.rating) rating
+                 from versions v join accounts a on a.id=v.owner join json_each(v.{by}) m
+                 where not a.disabled and v.{by} is not null group by a.id,lower(m.value)"
+            ),
+            _ => return fail(400, "Choose people, written_by or run_by."),
+        };
+        rows(
+            &self.db,
+            &format!(
+                "select max(name) name,json_group_array(bot) bots,sum(played) played,sum(wins) wins,
+                  sum(knockouts) knockouts,round(max(rating),3) rating
+                 from (select * from ({source}) order by rating desc)
+                 group by lower(name) order by wins desc,rating desc,name limit 200"
+            ),
+            [],
+        )
+    }
+    /// What the owner declares now. Games keep a copy, so old results stay true.
+    pub fn declared(&self, id: i64) -> Result<Declared> {
+        let v = rows(
+            &self.db,
+            "select version,written_by,run_by from accounts where id=?",
+            [id],
+        )?
+        .pop()
+        .ok_or_else(missing)?;
+        serde_json::from_value(v).map_err(|_| missing())
     }
     pub fn source(&self, id: i64, slot: &str) -> Result<String> {
         Ok(self.db.query_row(
