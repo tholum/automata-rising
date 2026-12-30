@@ -49,6 +49,7 @@ export const PRELOAD: readonly SoundName[] = [
   'click', 'rifle', 'gatling', 'cannon', 'tower', 'flame', 'impact', 'whistle', 'boom_small', 'horn', 'vo_start',
 ];
 
+const MAX_FETCHES = 6;
 const MUSIC = ['music_calm', 'music_battle', 'music_final'] as const;
 const MUSIC_LEVEL = 0.55;
 const AMBIENCE_LEVEL = 0.6;
@@ -73,6 +74,8 @@ export class ArenaSound {
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
   private lastVariant = new Map<SoundName, number>();
+  private fetching = 0;
+  private waiting: Array<() => void> = [];
 
   private limiter = new VoiceLimiter(24);
   private voices = new Map<number, Playing>();
@@ -199,6 +202,7 @@ export class ArenaSound {
 
     const effects = speed <= MAX_SFX_SPEED;
     this.ducks.sfx.gain.setTargetAtTime(effects ? (this.speech ? 0.6 : 1) : 0, this.ctx.currentTime, 0.05);
+    for (const f of fx) if (f.type === 'knockout') this.announcer.push('ko', now);
     this.announce(cues, now);
     if (!effects) {
       this.fadeLoops(['gyro_1', 'boiler_1']);
@@ -503,10 +507,9 @@ export class ArenaSound {
     if (p) return p;
     const ctx = this.ctx;
     if (!ctx) return Promise.resolve(null);
-    p = fetch(audioUrl(file))
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+    p = this.download(audioUrl(file))
+      .then(async (bytes) => {
+        const buffer = await ctx.decodeAudioData(bytes);
         if (this.ctx === ctx) this.buffers.set(file, buffer);
         return buffer;
       })
@@ -517,6 +520,20 @@ export class ArenaSound {
       });
     this.loading.set(file, p);
     return p;
+  }
+
+  /** A few at a time: the server caps how many requests one address may have open. */
+  private async download(url: string): Promise<ArrayBuffer> {
+    while (this.fetching >= MAX_FETCHES) await new Promise<void>((done) => this.waiting.push(done));
+    this.fetching++;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.arrayBuffer();
+    } finally {
+      this.fetching--;
+      this.waiting.shift()?.();
+    }
   }
 
   private detach(): void {

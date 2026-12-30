@@ -209,6 +209,21 @@ describe('engine', () => {
     sound.dispose();
   });
 
+  it('shouts KNOCKOUT ahead of the verdict', async () => {
+    const b = fakeBrowser();
+    const sound = new ArenaSound();
+    sound.init();
+    await settle();
+    const two = state(100).players.map((p, i) => ({ ...p, alive: i < 2 }));
+    const one = two.map((p, i) => ({ ...p, alive: i < 1 }));
+    sound.update(state(100, { players: two }), [], cam, 1);
+    const ko: Fx = { type: 'knockout', seat: 1, by: 0, at: { x: 0, y: 0 } };
+    sound.update(state(101, { players: one, fx: [ko] }), [ko], cam, 1);
+    await settle();
+    expect(b.started.find((f) => f.startsWith('vo_'))).toMatch(/^vo_ko_/);
+    sound.dispose();
+  });
+
   it('remembers volumes', () => {
     fakeBrowser();
     new ArenaSound().setVolume('music', 0.2);

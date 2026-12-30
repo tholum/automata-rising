@@ -22,7 +22,8 @@ export const CALLS: Record<Call, { priority: number; ttl: number }> = {
   win_ko: { priority: 10, ttl: 30_000 },
   win_points: { priority: 10, ttl: 30_000 },
   bell: { priority: 11, ttl: 8_000 },
-  ko: { priority: 8, ttl: 9_000 },
+  // the shout comes before the bell and the verdict it leads to
+  ko: { priority: 12, ttl: 9_000 },
   last_two: { priority: 7, ttl: 10_000 },
   overtime: { priority: 7, ttl: 10_000 },
   start: { priority: 6, ttl: 5_000 },
