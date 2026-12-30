@@ -3,7 +3,16 @@ name = "ar-sim-wasm"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 ar-proto.workspace = true
-serde.workspace = true
+ar-sim = { path = "../sim" }
 serde_json.workspace = true
+postcard.workspace = true
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O3", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals", "--enable-reference-types", "--enable-multivalue"]

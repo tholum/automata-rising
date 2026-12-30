@@ -3,7 +3,14 @@ name = "ar-cli"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "ar"
+path = "src/main.rs"
+
 [dependencies]
 ar-proto.workspace = true
+ar-sim = { path = "../sim" }
+ar-worker = { path = "../worker" }
 serde.workspace = true
 serde_json.workspace = true
+postcard.workspace = true
