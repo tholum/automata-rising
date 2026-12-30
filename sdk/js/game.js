@@ -39,32 +39,39 @@
     mine(o) { this.order("mine",{ore:id(o)}); }
     repair(t) { this.order("repair",{target:id(t)}); }
   }
+  // Plain fields, so that copying and JSON work. Built by a literal: a
+  // constructor call and an id list for every unit cost far more fuel.
   class Unit extends Group {
-    constructor(a,i) {
-      super([a[i]]);
-      this.id=a[i]; this.owner=a[i+1]; this.kind=kinds[a[i+2]];
-      this.x=a[i+3]; this.y=a[i+4]; this.hp=a[i+5]; this.maxHp=a[i+6];
-      this.state=states[a[i+7]]; this.cooldown=a[i+8]<0 ? null : a[i+8];
-    }
+    get ids() { return [this.id]; }
+    set ids(_) {}
     build(kind,p) {
       lookup(buildings,kind);
       send({do:"build",kind,unit:this.id,...(p && point(p))});
     }
   }
+  const proto=Unit.prototype;
+  const unit=(a,i) => {
+    const cd=a[i+8];
+    return {__proto__:proto,id:a[i],owner:a[i+1],kind:kinds[a[i+2]|0],x:a[i+3],y:a[i+4],
+      hp:a[i+5],maxHp:a[i+6],state:states[a[i+7]|0],cooldown:cd<0 ? null : cd};
+  };
 
-  function units(a,t,k) {
-    const result=[], filter=k==null ? -1 : lookup(kinds,k);
-    for (let i=a[t];i<a[t+1];i+=9)
-      if (filter<0 || a[i+2]===filter) result.push(new Unit(a,i));
+  // Every unit is built at most once per view. Callers get their own list.
+  function units(a,t,k,seen) {
+    const result=[], filter=k==null ? -1 : lookup(kinds,k), end=a[t+1]|0;
+    // |0: a float used as an index is turned into text first, which is very slow
+    for (let i=a[t]|0;i<end;i+=9)
+      if (filter<0 || a[i+2]===filter) result.push(seen[i] ??= unit(a,i));
     return result;
   }
   function structures(a,t,k) {
     const result=[];
-    for (let i=a[t];i<a[t+1];i+=10+a[i+9]) {
-      const kind=buildings[a[i+2]];
+    for (let i=a[t]|0,end=a[t+1]|0,q;i<end;i+=10+q) {
+      q=a[i+9]|0;
+      const kind=buildings[a[i+2]|0];
       if (k && k!==kind) continue;
       const queue=[];
-      for (let j=0;j<a[i+9];j++) queue.push(kinds[a[i+10+j]]);
+      for (let j=0;j<q;j++) queue.push(kinds[a[i+10+j]|0]);
       result.push({id:a[i],owner:a[i+1],kind,x:a[i+3],y:a[i+4],hp:a[i+5],
         maxHp:a[i+6],built:a[i+7],seenTick:a[i+8],queue});
     }
@@ -88,7 +95,7 @@
     get players() {
       if (this._players) return this._players;
       const a=this._a, result=[];
-      for (let i=a[5];i<a[6];i+=4)
+      for (let i=a[5]|0,end=a[6]|0;i<end;i+=4)
         result.push({id:result.length,alive:!!a[i],points:a[i+1],x:a[i+2],y:a[i+3]});
       return this._players=result;
     }
@@ -98,14 +105,14 @@
         if (p.id && p.alive && (!best || p.points<best.points)) best=p;
       return best;
     }
-    units(kind) { return units(this._a,6,kind); }
+    units(kind) { return units(this._a,6,kind,this._u ??= {}); }
     buildings(kind) { return structures(this._a,8,kind); }
-    get enemies() { return this._enemies ??= units(this._a,7); }
+    get enemies() { return this._enemies ??= units(this._a,7,null,{}); }
     get enemyBuildings() { return this._eb ??= structures(this._a,9); }
     get relays() {
       if (this._relays) return this._relays;
       const a=this._a, result=[];
-      for (let i=a[11];i<a[12];i+=7)
+      for (let i=a[11]|0,end=a[12]|0;i<end;i+=7)
         result.push({id:a[i],x:a[i+1],y:a[i+2],owner:a[i+3]<0?null:a[i+3],
           capturing:a[i+4]<0?null:a[i+4],progress:a[i+5],worth:a[i+6]});
       return this._relays=result;
@@ -119,14 +126,15 @@
       return best;
     }
     get ores() {
+      if (this._ores) return this._ores.slice();
       const a=this._a,result=[];
-      for (let i=a[12];i<a[13];i+=4)
+      for (let i=a[12]|0,end=a[13]|0;i<end;i+=4)
         result.push({id:a[i],x:a[i+1],y:a[i+2],amount:a[i+3]});
-      return result;
+      return (this._ores=result).slice();
     }
     shells() {
       const a=this._a,result=[];
-      for (let i=a[10];i<a[11];i+=6)
+      for (let i=a[10]|0,end=a[11]|0;i<end;i+=6)
         result.push({owner:a[i],x:a[i+1],y:a[i+2],landTick:a[i+3],radius:a[i+4],damage:a[i+5]});
       return result;
     }
