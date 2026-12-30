@@ -279,3 +279,48 @@ fn huge_coordinates_cannot_corrupt_replay() {
     .unwrap();
     assert!(frames > 0);
 }
+
+#[test]
+fn starter_in_crowded_eight_player_view() {
+    let mut sim = ar_sim::Sim::new(&MatchConfig {
+        rules: RULES_VERSION,
+        map: MapKind::Foundry,
+        players: 8,
+        seed: 1,
+    });
+    // Add 55 fighters to the five starting workers in each seat. Put
+    // everyone at the centre so the lazy path also sees enemy armies.
+    for seat in 0..8 {
+        for i in 0..55 {
+            sim.debug_spawn(
+                seat,
+                UnitKind::Rifleman,
+                (i % 11) as f32 - 5.,
+                (i / 11) as f32 - 2.,
+            );
+        }
+    }
+    sim.step(&[]);
+    let v = sim.view(0);
+    assert_eq!(v.units.len(), 60);
+    assert!(v.enemy_units.len() >= 300);
+    let mut bot = ar_sandbox::Bot::new(
+        include_str!("../../../bots/starter.js"),
+        1,
+        &sim.map_info(0),
+    )
+    .unwrap();
+    let mut peak = 0;
+    for _ in 0..100 {
+        let s = bot.advance(Some(&v), &[], None);
+        assert!(
+            s.complete && s.error.is_none() && s.fuel <= FUEL_PER_TICK,
+            "{s:?}"
+        );
+        peak = peak.max(s.fuel);
+    }
+    eprintln!(
+        "60 own, {} visible enemies: peak {peak} fuel",
+        v.enemy_units.len()
+    );
+}
