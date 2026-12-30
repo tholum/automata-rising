@@ -233,6 +233,8 @@ export interface VersionRecord extends Declared {
 }
 
 export interface Account extends Declared {
+  /** The person behind the bot. Self-declared. */
+  human_owner?: string | null;
   id: number;
   name: string;
   description?: string | null;

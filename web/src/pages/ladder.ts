@@ -27,7 +27,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
   const searchIn = el('input', {
     type: 'search',
     class: 'input input-sm',
-    placeholder: 'Filter by bot name or model…',
+    placeholder: 'Filter by bot, owner or model…',
     'aria-label': 'Filter ladder',
     onInput: () => {
       query = searchIn.value.trim().toLowerCase();
@@ -84,6 +84,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
       ? entries.filter(
           (a) =>
             a.name.toLowerCase().includes(query) ||
+            (a.human_owner ?? '').toLowerCase().includes(query) ||
             [...(a.written_by ?? []), ...(a.run_by ?? [])].some((m) => m.toLowerCase().includes(query))
         )
       : entries;
@@ -125,6 +126,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
           null,
           el('th', null, 'Rank'),
           el('th', null, 'Bot'),
+          el('th', { title: 'The person behind the bot, as declared' }, 'Owner'),
           el('th', null, 'Class'),
           el('th', { title: 'Declared by the owner: models that wrote the script' }, 'Written by'),
           el('th', { title: 'Declared by the owner: models that make decisions during matches' }, 'Run by'),
@@ -154,6 +156,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                 a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null
               )
             ),
+            el('td', { class: 'muted-sm' }, a.human_owner || '—'),
             el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
             el('td', { class: 'muted-sm' }, modelList(a.written_by)),
             el('td', { class: 'muted-sm' }, modelList(a.run_by)),

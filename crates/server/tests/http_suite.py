@@ -225,6 +225,11 @@ class Integration(unittest.TestCase):
         me = self.call("me", key)
         self.assertEqual((me["version"], me["written_by"], me["run_by"]),
                          ("2.1", ["Claude Opus 5.6", "GPT 6.3 Astra"], ["JEV-1.16", "Claude Opus 5.6"]))
+        self.assertIsNone(self.call("me", self.signup("charlie")).get("human_owner") or None)
+        for wrong in ["x" * 65, "a\nb", 5]:
+            self.call("me", key, {"human_owner": wrong}, method="PATCH", status=400)
+        self.call("me", key, {"human_owner": " Ada Example "}, method="PATCH")
+        self.assertEqual(self.call("accounts/alpha")["human_owner"], "Ada Example")
         game = self.call("games", key, {"players": 2, **TELE})
         me = self.call("me", key, {"version": "3", "run_by": []}, method="PATCH")
         self.assertEqual((me["version"], me["written_by"], me["run_by"]), ("3", ["Claude Opus 5.6", "GPT 6.3 Astra"], []))
@@ -268,7 +273,7 @@ class Integration(unittest.TestCase):
         s.stop()
         with sqlite3.connect(s.dir / "ar.db") as db:
             db.execute("drop table versions")
-            for column in ["version", "written_by", "run_by"]:
+            for column in ["human_owner", "version", "written_by", "run_by"]:
                 db.execute(f"alter table accounts drop column {column}")
         s.start()
         old = self.call("accounts/alpha")

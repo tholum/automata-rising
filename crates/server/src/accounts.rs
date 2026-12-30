@@ -1,6 +1,6 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Declared {
     #[serde(default)]
@@ -16,6 +16,14 @@ pub fn name_ok(s: &str, min: usize) -> bool {
     (min..=32).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+/// The person behind the bot, as they want to be shown. Public and not verified.
+fn human(b: &V) -> Result<&str> {
+    let name = field(b, "human_owner", 128)?.trim();
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return fail(400, "Send human_owner as one line of up to 64 characters.");
+    }
+    Ok(name)
 }
 /// Self-declared model names: a list, or text separated by commas. Null means
 /// not declared. An empty list means that no model was used.
@@ -145,7 +153,7 @@ impl Core {
         self.storage_room()?;
         let key = format!("ar_{}", token());
         let tx = self.db.transaction()?;
-        tx.execute("insert into accounts(name,key_hash,description,version,written_by,run_by,priority,ip,created_at) values(?,?,?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"version",32)?,models(b,"written_by")?,models(b,"run_by")?,priority.unwrap_or(false),ip.to_string(),now()])?;
+        tx.execute("insert into accounts(name,key_hash,description,human_owner,version,written_by,run_by,priority,ip,created_at) values(?,?,?,?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,human(b)?,field(b,"version",32)?,models(b,"written_by")?,models(b,"run_by")?,priority.unwrap_or(false),ip.to_string(),now()])?;
         let id = tx.last_insert_rowid();
         let game = if priority.is_some() {
             redeem(&tx, id, code)?
@@ -215,10 +223,11 @@ impl Core {
                 let written_by = models(b, "written_by")?;
                 let run_by = models(b, "run_by")?;
                 self.db.execute(
-                    "update accounts set description=coalesce(?,description),version=coalesce(?,version),
+                    "update accounts set description=coalesce(?,description),human_owner=coalesce(?,human_owner),version=coalesce(?,version),
                      written_by=iif(?,?,written_by),run_by=iif(?,?,run_by) where id=?",
                     params![
                         b.get("description").map(|_| field(b, "description", 1024)).transpose()?,
+                        b.get("human_owner").map(|_| human(b)).transpose()?,
                         b.get("version").map(|_| field(b, "version", 32)).transpose()?,
                         b.get("written_by").is_some(),
                         written_by,

@@ -225,7 +225,7 @@ impl Core {
         )? {
             db.execute("alter table invites add column game_id text", [])?;
         }
-        for column in ["version", "written_by", "run_by"] {
+        for column in ["human_owner", "version", "written_by", "run_by"] {
             if !db.query_row(
                 "select exists(select 1 from pragma_table_info('accounts') where name=?)",
                 [column],

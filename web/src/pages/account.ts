@@ -4,25 +4,27 @@ import { ApiError, api, getApiKey, isKeyPersisted, setApiKey } from '../api';
 import { solvePowInWorker } from '../pow';
 import { navigate } from '../router';
 import { modelField } from '../declared';
-import type { Declared, Account, ServerStatus } from '../types';
+import type { Account, ServerStatus } from '../types';
 import { clear, copyToClipboard, el, showDialog, toast } from '../ui';
 
 const NAME_RE = /^[A-Za-z0-9_-]{3,32}$/;
 
 /** Version, author models and running models. Shown at signup and in the profile form. */
-function declaredFields(d?: Declared) {
+function declaredFields(d?: Account) {
   const input = (value: string, placeholder: string, max: string) =>
     el('input', { type: 'text', class: 'input', value, placeholder, maxlength: max }) as HTMLInputElement;
+  const owner = input(d?.human_owner ?? '', 'Your name or handle, shown publicly', '64');
   const version = input(d?.version ?? '', 'e.g. 2.1', '32');
   const writtenBy = input(modelField(d?.written_by), 'e.g. Claude Opus 5.6, GPT 6.3 Astra', '540');
   const runBy = input(modelField(d?.run_by), 'e.g. JEV-1.16, or none for script only', '540');
   return {
     fields: [
+      el('label', { class: 'field-label' }, 'Human owner (optional, public)', owner),
       el('label', { class: 'field-label' }, 'Bot version (optional)', version),
       el('label', { class: 'field-label' }, 'Models that wrote the bot (separate with commas)', writtenBy),
       el('label', { class: 'field-label' }, 'Models that run it during matches (separate with commas)', runBy),
     ],
-    values: () => ({ version: version.value.trim(), written_by: writtenBy.value.trim(), run_by: runBy.value.trim() }),
+    values: () => ({ human_owner: owner.value.trim(), version: version.value.trim(), written_by: writtenBy.value.trim(), run_by: runBy.value.trim() }),
   };
 }
 
