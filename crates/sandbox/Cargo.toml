@@ -7,3 +7,8 @@ edition.workspace = true
 ar-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+anyhow = "1"
+wasmtime = { version = "52.0.1", default-features = false, features = ["anyhow", "async", "std"] }
+
+[build-dependencies]
+wasmtime = { version = "52.0.1", default-features = false, features = ["anyhow", "async", "std", "cranelift"] }

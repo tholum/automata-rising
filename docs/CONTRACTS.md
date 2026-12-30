@@ -38,6 +38,7 @@ Orders coming from bots are in the bot's own frame with its private ids; the sim
 ## Worker process
 `ar-worker` runs one match. stdin: first line `WorkerStart` JSON, afterwards `WorkerIn` JSON lines. stdout: `WorkerOut` JSON lines. stderr: logs.
 It owns the sim, all sandboxes and the clock (`realtime: true` paces 10 ticks/s; false runs flat out).
+`ar-worker --check` reads raw JS on stdin and prints one JSON line, `{"ok":true}` after a successful compile and smoke test or `{"ok":false,"error":"..."}` on script failure. Both exit 0.
 Bots may also be tested offline with `ar match --map foundry --seed 1 a.js b.js [c.js ...]`, printing the result and exact fuel, writing a replay file.
 
 ## Replay file / spectator stream
