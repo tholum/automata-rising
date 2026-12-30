@@ -1,0 +1,186 @@
+use ar_proto::*;
+use ar_worker::play;
+use std::cell::Cell;
+
+fn start(script: &str) -> WorkerStart {
+    WorkerStart {
+        match_id: "test".into(),
+        config: MatchConfig {
+            rules: RULES_VERSION,
+            map: MapKind::Foundry,
+            players: 2,
+            seed: 3,
+        },
+        realtime: false,
+        seats: [script, "function think(g){if(g.tick===60)g.resign()}"]
+            .into_iter()
+            .map(|s| SeatSetup {
+                name: "test".into(),
+                script: Some(s.into()),
+                telegraph: true,
+            })
+            .collect(),
+    }
+}
+#[test]
+fn deterministic_verified_replay() {
+    let run = || {
+        let mut hash = None;
+        let mut ticks = vec![];
+        let r = play(
+            &start("function think(g){if(!g.tick)g.units()[0].move([Math.random(),4]);}"),
+            || None,
+            |msg| {
+                match msg {
+                    WorkerOut::Frame(f) => {
+                        if f.hash.is_some() {
+                            ticks.push(f.tick);
+                        }
+                        if f.tick == 1 {
+                            assert!(matches!(f.orders[0].order, Order::Move { .. }));
+                        }
+                    }
+                    WorkerOut::End { final_hash, .. } => hash = Some(final_hash.clone()),
+                    WorkerOut::Log { text, .. } => panic!("{text}"),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ticks, [0, 50]);
+        assert_eq!((r.winner, r.end_tick), (0, 62));
+        (hash.unwrap(), r.stats[0].fuel)
+    };
+    assert_eq!(run(), run());
+}
+#[test]
+fn direct_on_next_beat_and_script_one_tick_later() {
+    let ready = Cell::new(false);
+    let mut views = vec![];
+    let mut logs = vec![];
+    let mut telegram = vec![];
+    let mut orders = vec![];
+    let mut snapshots = vec![];
+    let mut first = true;
+    let mut request_snapshot = true;
+    let cfg = start("function think(g){if(g.tick===5){ console.log(g.memo.n); g.obey(); }}");
+    play(
+        &cfg,
+        || {
+            if first {
+                first = false;
+                return Some(WorkerIn::WantViews {
+                    seat: 0,
+                    level: ViewLevel::Board,
+                });
+            }
+            if ready.replace(false) {
+                request_snapshot = false;
+                return Some(WorkerIn::Telegram {
+                    seat: 0,
+                    orders: vec![
+                        TeleOrder::Direct(Order::Train {
+                            kind: UnitKind::Tinker,
+                            count: 1,
+                            building: None,
+                        }),
+                        TeleOrder::Group(GroupOrder {
+                            group: "workers".into(),
+                            action: "hold".into(),
+                            count: None,
+                            at: None,
+                        }),
+                    ],
+                    memo: Some(r#"{"n":17}"#.into()),
+                    say: Some("go".into()),
+                });
+            }
+            if !request_snapshot {
+                request_snapshot = true;
+                return Some(WorkerIn::Snapshot);
+            }
+            None
+        },
+        |msg| {
+            match msg {
+                WorkerOut::View {
+                    seat: 0,
+                    beat,
+                    tick,
+                    level,
+                    body,
+                } => {
+                    assert_eq!(*tick, *beat * 5);
+                    assert_eq!(*level, ViewLevel::Board);
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(body).unwrap()["grid"].is_array()
+                    );
+                    if *tick == 0 {
+                        ready.set(true);
+                    }
+                    views.push(*tick);
+                }
+                WorkerOut::View {
+                    seat: 1,
+                    level,
+                    body,
+                    ..
+                } => {
+                    assert_eq!(*level, ViewLevel::Brief);
+                    assert!(body.contains("Citadel"));
+                }
+                WorkerOut::Log { text, .. } => logs.push(text.clone()),
+                WorkerOut::Snapshot { tick, .. } => snapshots.push(*tick),
+                WorkerOut::Telegram { tick, .. } => telegram.push(*tick),
+                WorkerOut::Frame(f) => {
+                    for o in &f.orders {
+                        if o.seat == 0 {
+                            orders.push((f.tick, o.order.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(views, (0..=60).step_by(5).collect::<Vec<_>>());
+    assert_eq!(snapshots, [0, 1]);
+    assert_eq!(telegram, [5]);
+    assert_eq!(logs, ["17"]);
+    assert!(
+        matches!(
+            orders.as_slice(),
+            [(5, Order::Train { .. }), (6, Order::Hold { .. })]
+        ),
+        "{orders:?}"
+    );
+}
+
+#[test]
+fn bad_script_does_not_stop_other_seats() {
+    for bad in [
+        "function think( {",
+        "function think(){while(true){}}",
+        "function think(){new ArrayBuffer(80000000)}",
+    ] {
+        let mut errors = vec![];
+        let result = play(
+            &start(bad),
+            || None,
+            |msg| {
+                if let WorkerOut::Log { seat, level, .. } = msg {
+                    assert_eq!(level, "error");
+                    errors.push(*seat);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result.end_tick, 62);
+        assert_eq!(errors.first(), Some(&0));
+        assert!(!errors.contains(&1));
+    }
+}
