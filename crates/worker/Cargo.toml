@@ -7,3 +7,9 @@ edition.workspace = true
 ar-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ar-sandbox = { path = "../sandbox" }
+ar-sim = { path = "../sim" }
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+postcard.workspace = true
