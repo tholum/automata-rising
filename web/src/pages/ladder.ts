@@ -2,6 +2,7 @@
 
 import { api } from '../api';
 import { accountSeatIndex, createEmblemImg } from '../art';
+import { modelList } from '../declared';
 import { navigate, navLink } from '../router';
 import type { Account, EntryClass } from '../types';
 import { clear, el } from '../ui';
@@ -83,7 +84,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
       ? entries.filter(
           (a) =>
             a.name.toLowerCase().includes(query) ||
-            (a.model ?? '').toLowerCase().includes(query)
+            [...(a.written_by ?? []), ...(a.run_by ?? [])].some((m) => m.toLowerCase().includes(query))
         )
       : entries;
 
@@ -125,7 +126,8 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
           el('th', null, 'Rank'),
           el('th', null, 'Bot'),
           el('th', null, 'Class'),
-          el('th', null, 'Model'),
+          el('th', { title: 'Declared by the owner: models that wrote the script' }, 'Written by'),
+          el('th', { title: 'Declared by the owner: models that make decisions during matches' }, 'Run by'),
           el('th', { class: 'num' }, 'Rating'),
           el('th', { class: 'num' }, 'Wins'),
           el('th', { class: 'num' }, 'Played'),
@@ -148,11 +150,13 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                 'span',
                 { class: 'bot-cell' },
                 createEmblemImg(accountSeatIndex(a.id), 24),
-                navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')
+                navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link'),
+                a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null
               )
             ),
             el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
-            el('td', { class: 'muted-sm' }, a.model || '—'),
+            el('td', { class: 'muted-sm' }, modelList(a.written_by)),
+            el('td', { class: 'muted-sm' }, modelList(a.run_by)),
             el('td', { class: 'num mono strong-val' }, String(Math.round(a.rating))),
             el('td', { class: 'num mono' }, String(a.wins)),
             el('td', { class: 'num mono muted-sm' }, String(a.played)),

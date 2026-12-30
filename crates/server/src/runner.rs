@@ -104,6 +104,26 @@ impl Core {
         let tx = self.db.transaction()?;
         g.save(&tx)?;
         rating::update(&tx, &g.seats, result)?;
+        for (i, s) in g.seats.iter().enumerate().filter(|(_, s)| s.owner != 0) {
+            let won = result.winner as usize == i;
+            let d = &s.declared;
+            tx.execute(
+                "insert into versions(owner,version,played,wins,knockouts,rating,written_by,run_by,first_at,last_at)
+                 select id,?2,1,?3,?4,mu-3*sigma,?5,?6,?7,?7 from accounts where id=?1
+                 on conflict(owner,version) do update set played=played+1,wins=wins+excluded.wins,
+                 knockouts=knockouts+excluded.knockouts,rating=excluded.rating,
+                 written_by=excluded.written_by,run_by=excluded.run_by,last_at=excluded.last_at",
+                params![
+                    s.owner,
+                    d.version.as_deref().unwrap_or(""),
+                    won,
+                    won && matches!(result.how, WinKind::Knockout),
+                    d.written_by.as_ref().map(|v| json!(v).to_string()),
+                    d.run_by.as_ref().map(|v| json!(v).to_string()),
+                    now()
+                ],
+            )?;
+        }
         for (s, logs) in g.seats.iter().zip(&l.logs) {
             tx.execute(
                 "insert into history select id,?,? from accounts where id=?",

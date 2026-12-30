@@ -220,6 +220,60 @@ class Integration(unittest.TestCase):
         self.call("status", ip="2001:db8::2", status=403)
         self.assertTrue(self.call("admin/audit")["audit"])
 
+    def test_declared_models(self):
+        key = self.signup("alpha", version="2.1", written_by=["Claude Opus 5.6", "GPT 6.3 Astra"], run_by="JEV-1.16, Claude Opus 5.6")
+        me = self.call("me", key)
+        self.assertEqual((me["version"], me["written_by"], me["run_by"]),
+                         ("2.1", ["Claude Opus 5.6", "GPT 6.3 Astra"], ["JEV-1.16", "Claude Opus 5.6"]))
+        game = self.call("games", key, {"players": 2, **TELE})
+        me = self.call("me", key, {"version": "3", "run_by": []}, method="PATCH")
+        self.assertEqual((me["version"], me["written_by"], me["run_by"]), ("3", ["Claude Opus 5.6", "GPT 6.3 Astra"], []))
+        seat = self.call("games/" + game["id"])["seats"][0]
+        self.assertEqual((seat["version"], seat["run_by"]), ("2.1", ["JEV-1.16", "Claude Opus 5.6"]))
+        self.assertNotIn("owner", seat)
+        self.assertIsNone(self.call("me", key, {"written_by": None}, method="PATCH")["written_by"])
+        for wrong in [["x"] * 65, ["x" * 65], [""], [1], 5, ["a\nb"], [f"m{i}" for i in range(9)]]:
+            if wrong == ["x"] * 65:
+                self.assertEqual(self.call("me", key, {"run_by": wrong}, method="PATCH")["run_by"], ["x"])
+            else:
+                self.call("me", key, {"run_by": wrong}, method="PATCH", status=400)
+        self.call("me", key, {"version": "x" * 33}, method="PATCH", status=400)
+        self.assertIsNone(self.call("me", self.signup("bravo"))["run_by"])
+
+    def test_results_by_version(self):
+        s = self.s
+        s.settings(test_limit=100, ladder=False)
+        a, b = self.signup("alpha", version="1"), self.signup("bravo")
+        for key in [a, b]:
+            self.call("scripts/bot", key, data="ok", method="PUT")
+        for version, times in [("1", 1), ("2", 2)]:
+            self.call("me", a, {"version": version, "written_by": ["M" + version]}, method="PATCH")
+            for _ in range(times):
+                gid = self.call("games", a, {"players": 2, **SCRIPT})["id"]
+                self.call(f"games/{gid}/join", b, SCRIPT)
+                # Changing it mid-match must not move the result.
+                s.wait(gid)
+                self.call("me", a, {"version": "later"}, method="PATCH")
+                s.wait(gid, "finished")
+                self.call("me", a, {"version": version}, method="PATCH")
+        me, other = self.call("accounts/alpha"), self.call("accounts/bravo")
+        self.assertEqual([(v["version"], v["played"], v["written_by"]) for v in me["versions"]],
+                         [("2", 2, ["M2"]), ("1", 1, ["M1"])])
+        self.assertEqual([(v["version"], v["played"]) for v in other["versions"]], [("", 3)])
+        for account in [me, other]:
+            self.assertEqual(sum(v["wins"] for v in account["versions"]), account["wins"])
+            self.assertEqual(account["versions"][0]["rating"], account["rating"])
+        self.assertEqual(me["wins"] + other["wins"], 3)
+        # An older database: columns and table are added, old results are kept.
+        s.stop()
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("drop table versions")
+            for column in ["version", "written_by", "run_by"]:
+                db.execute(f"alter table accounts drop column {column}")
+        s.start()
+        old = self.call("accounts/alpha")
+        self.assertEqual([(v["version"], v["played"], v["wins"]) for v in old["versions"]], [("", 3, old["wins"])])
+
     def test_revoked_sockets_and_quotas(self):
         s = self.s
         s.settings(test_limit=100)

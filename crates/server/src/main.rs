@@ -149,6 +149,10 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
                 }
                 Integer(v) => json!(v),
                 Real(v) => json!(v),
+                // Lists of model names, stored as JSON.
+                Text(t) if matches!(*k, "written_by" | "run_by") => {
+                    serde_json::from_slice(t).unwrap_or(V::Null)
+                }
                 Text(t) => json!(String::from_utf8_lossy(t)),
                 _ => V::Null,
             };
@@ -220,6 +224,36 @@ impl Core {
             |r| r.get::<_, bool>(0),
         )? {
             db.execute("alter table invites add column game_id text", [])?;
+        }
+        for column in ["version", "written_by", "run_by"] {
+            if !db.query_row(
+                "select exists(select 1 from pragma_table_info('accounts') where name=?)",
+                [column],
+                |r| r.get::<_, bool>(0),
+            )? {
+                db.execute(
+                    &format!("alter table accounts add column {column} text"),
+                    [],
+                )?;
+            }
+        }
+        // Results by bot version. Matches from before this existed count as unversioned.
+        if !db.query_row(
+            "select exists(select 1 from sqlite_master where name='versions')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch(
+                "begin;
+                 create table versions(
+                  owner integer references accounts(id) on delete cascade,version text,
+                  played integer default 0,wins integer default 0,knockouts integer default 0,
+                  rating real,written_by text,run_by text,first_at integer,last_at integer,
+                  primary key(owner,version));
+                 insert into versions(owner,version,played,wins,rating,first_at,last_at)
+                  select id,'',played,wins,mu-3*sigma,created_at,last_game from accounts where played>0;
+                 commit;",
+            )?;
         }
         let mut settings = Settings {
             play: open_play(),

@@ -1,12 +1,54 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,model,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+    "id,name,description,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Declared {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub written_by: Option<Vec<String>>,
+    #[serde(default)]
+    pub run_by: Option<Vec<String>>,
+}
 const MAX_SLOTS: usize = 10;
 const MAX_ACCOUNT_SOURCE: usize = 1024 * 1024;
 pub fn name_ok(s: &str, min: usize) -> bool {
     (min..=32).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+/// Self-declared model names: a list, or text separated by commas. Null means
+/// not declared. An empty list means that no model was used.
+fn models(b: &V, k: &str) -> Result<Option<String>> {
+    let hint = || {
+        bad(&format!(
+        "Send {k} as a list of up to 8 model names of 1 to 64 characters. Use [] for none and null for not declared."))
+    };
+    let names: Vec<&str> = match b.get(k) {
+        None | Some(V::Null) => return Ok(None),
+        Some(V::String(s)) if s.trim().eq_ignore_ascii_case("none") => vec![],
+        Some(V::String(s)) if s.trim().is_empty() => return Ok(None),
+        Some(V::String(s)) => s.split(',').collect(),
+        Some(V::Array(a)) => a
+            .iter()
+            .map(V::as_str)
+            .collect::<Option<_>>()
+            .ok_or_else(hint)?,
+        _ => return Err(hint()),
+    };
+    let mut out: Vec<&str> = vec![];
+    for name in names.iter().map(|n| n.trim()) {
+        if !(1..=64).contains(&name.chars().count()) || name.chars().any(char::is_control) {
+            return Err(hint());
+        }
+        if !out.contains(&name) {
+            out.push(name)
+        }
+    }
+    if out.len() > 8 {
+        return Err(hint());
+    }
+    Ok(Some(json!(out).to_string()))
 }
 pub fn auth(id: Option<i64>) -> Result<i64> {
     id.ok_or_else(|| {
@@ -103,7 +145,7 @@ impl Core {
         self.storage_room()?;
         let key = format!("ar_{}", token());
         let tx = self.db.transaction()?;
-        tx.execute("insert into accounts(name,key_hash,description,model,priority,ip,created_at) values(?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"model",128)?,priority.unwrap_or(false),ip.to_string(),now()])?;
+        tx.execute("insert into accounts(name,key_hash,description,version,written_by,run_by,priority,ip,created_at) values(?,?,?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"version",32)?,models(b,"written_by")?,models(b,"run_by")?,priority.unwrap_or(false),ip.to_string(),now()])?;
         let id = tx.last_insert_rowid();
         let game = if priority.is_some() {
             redeem(&tx, id, code)?
@@ -127,6 +169,12 @@ impl Core {
  if let Ok(game)=serde_json::from_str::<Game>(&s?){if !game.private{recent.push(game.public(None))}}
  }
         v["recent"] = json!(recent);
+        v["versions"] = json!(rows(
+            &self.db,
+            "select version,played,wins,knockouts,round(rating,3) rating,written_by,run_by,first_at,last_at
+             from versions where owner=? order by last_at desc,rowid desc limit 50",
+            [id],
+        )?);
         if own {
             let game = self.game_for(id);
             v["game_id"] = json!(game.map(|g| &g.id));
@@ -164,7 +212,21 @@ impl Core {
             ("GET", ["me"]) => self.profile(auth(user)?, true)?,
             ("PATCH", ["me"]) => {
                 let id = auth(user)?;
-                self.db.execute("update accounts set description=coalesce(?,description),model=coalesce(?,model) where id=?",params![b.get("description").map(|_|field(b,"description",1024)).transpose()?,b.get("model").map(|_|field(b,"model",128)).transpose()?,id])?;
+                let written_by = models(b, "written_by")?;
+                let run_by = models(b, "run_by")?;
+                self.db.execute(
+                    "update accounts set description=coalesce(?,description),version=coalesce(?,version),
+                     written_by=iif(?,?,written_by),run_by=iif(?,?,run_by) where id=?",
+                    params![
+                        b.get("description").map(|_| field(b, "description", 1024)).transpose()?,
+                        b.get("version").map(|_| field(b, "version", 32)).transpose()?,
+                        b.get("written_by").is_some(),
+                        written_by,
+                        b.get("run_by").is_some(),
+                        run_by,
+                        id
+                    ],
+                )?;
                 self.profile(id, true)?
             }
             ("DELETE", ["me"]) => {
@@ -282,6 +344,17 @@ impl Core {
             );
         }
         Ok(())
+    }
+    /// What the owner declares now. Games keep a copy, so old results stay true.
+    pub fn declared(&self, id: i64) -> Result<Declared> {
+        let v = rows(
+            &self.db,
+            "select version,written_by,run_by from accounts where id=?",
+            [id],
+        )?
+        .pop()
+        .ok_or_else(missing)?;
+        serde_json::from_value(v).map_err(|_| missing())
     }
     pub fn source(&self, id: i64, slot: &str) -> Result<String> {
         Ok(self.db.query_row(

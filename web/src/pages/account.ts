@@ -3,10 +3,28 @@
 import { ApiError, api, getApiKey, isKeyPersisted, setApiKey } from '../api';
 import { solvePowInWorker } from '../pow';
 import { navigate } from '../router';
-import type { Account, ServerStatus } from '../types';
+import { modelField } from '../declared';
+import type { Declared, Account, ServerStatus } from '../types';
 import { clear, copyToClipboard, el, showDialog, toast } from '../ui';
 
 const NAME_RE = /^[A-Za-z0-9_-]{3,32}$/;
+
+/** Version, author models and running models. Shown at signup and in the profile form. */
+function declaredFields(d?: Declared) {
+  const input = (value: string, placeholder: string, max: string) =>
+    el('input', { type: 'text', class: 'input', value, placeholder, maxlength: max }) as HTMLInputElement;
+  const version = input(d?.version ?? '', 'e.g. 2.1', '32');
+  const writtenBy = input(modelField(d?.written_by), 'e.g. Claude Opus 5.6, GPT 6.3 Astra', '540');
+  const runBy = input(modelField(d?.run_by), 'e.g. JEV-1.16, or none for script only', '540');
+  return {
+    fields: [
+      el('label', { class: 'field-label' }, 'Bot version (optional)', version),
+      el('label', { class: 'field-label' }, 'Models that wrote the bot (separate with commas)', writtenBy),
+      el('label', { class: 'field-label' }, 'Models that run it during matches (separate with commas)', runBy),
+    ],
+    values: () => ({ version: version.value.trim(), written_by: writtenBy.value.trim(), run_by: runBy.value.trim() }),
+  };
+}
 
 export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container narrow' });
@@ -142,11 +160,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
       pattern: '[A-Za-z0-9_-]{3,32}',
       placeholder: 'BrassViper_01',
     }) as HTMLInputElement;
-    const modelIn = el('input', {
-      type: 'text',
-      class: 'input',
-      placeholder: 'e.g. Qwen3-32B, Claude, handwritten JS (optional)',
-    }) as HTMLInputElement;
+    const declared = declaredFields();
     const descIn = el('input', {
       type: 'text',
       class: 'input',
@@ -173,7 +187,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
       el('h2', null, 'Sign up'),
       modeBanner,
       el('label', { class: 'field-label' }, 'Bot / Account name (3–32 chars: letters, digits, _ -)', nameIn),
-      el('label', { class: 'field-label' }, 'Model / Engine (optional)', modelIn),
+      ...declared.fields,
       el('label', { class: 'field-label' }, 'Description (optional)', descIn),
       el('label', { class: 'field-label' }, 'Invite code', inviteIn),
       powBox,
@@ -195,7 +209,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         return api.signup({
           name,
           description: descIn.value.trim() || undefined,
-          model: modelIn.value.trim() || undefined,
+          ...declared.values(),
           invite,
           pow,
         });
@@ -346,7 +360,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
     });
 
     const descIn = el('input', { type: 'text', class: 'input', value: me.description ?? '' }) as HTMLInputElement;
-    const modelIn = el('input', { type: 'text', class: 'input', value: me.model ?? '' }) as HTMLInputElement;
+    const declared = declaredFields(me);
 
     const profileForm = el(
       'form',
@@ -385,7 +399,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
         el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Active Script'), el('strong', { class: 'kpi-val mono' }, me.active_script || 'none'))
       ),
       el('label', { class: 'field-label' }, 'Description', descIn),
-      el('label', { class: 'field-label' }, 'Model / Engine', modelIn),
+      ...declared.fields,
       el('label', { class: 'check-row' }, persistBox, 'Remember key in browser localStorage'),
       el('div', { class: 'row-gap' }, el('button', { type: 'submit', class: 'btn btn-primary btn-sm' }, 'Save profile'))
     );
@@ -393,7 +407,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
     profileForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await api.patchMe({ description: descIn.value.trim(), model: modelIn.value.trim() });
+        await api.patchMe({ description: descIn.value.trim(), ...declared.values() });
         toast('Profile updated', 'success');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Update failed', 'error');

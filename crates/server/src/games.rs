@@ -8,6 +8,8 @@ pub struct Seat {
     pub telegraph: bool,
     script: Option<String>,
     pub priority: bool,
+    #[serde(flatten)]
+    pub declared: accounts::Declared,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Game {
@@ -275,6 +277,7 @@ impl Core {
             priority,
             telegraph,
             script,
+            declared: self.declared(id)?,
         })
     }
     pub fn lobby(&mut self, m: &str, r: &[&str], user: Option<i64>, b: &V) -> Result<Option<V>> {
@@ -406,10 +409,12 @@ impl Core {
                 priority: r.get(3)?,
                 class: "script".into(),
                 telegraph: false,
+                declared: Default::default(),
             })
         })? {
-            let s = row?;
+            let mut s = row?;
             if self.game_for(s.owner).is_none() && !self.queue.iter().any(|q| q.owner == s.owner) {
+                s.declared = self.declared(s.owner)?;
                 seats.push(s)
             }
             if seats.len() == 8 {
@@ -435,6 +440,7 @@ impl Core {
                     script: None,
                     class: "script".into(),
                     priority: false,
+                    declared: Default::default(),
                 })
             }
         }

@@ -199,6 +199,8 @@ export interface PowChallenge {
 }
 
 export interface RecentMatch {
+  seats?: GameSeat[];
+  result?: MatchResult | null;
   match_id?: string;
   id?: string;
   map?: MapKind;
@@ -212,11 +214,28 @@ export interface RecentMatch {
   created_at?: number;
 }
 
-export interface Account {
+/** Self-declared by the bot's owner. Null: not declared. Empty list: no model. */
+export interface Declared {
+  version?: string | null;
+  written_by?: string[] | null;
+  run_by?: string[] | null;
+}
+
+/** What one version of a bot has done. An empty version means none was declared. */
+export interface VersionRecord extends Declared {
+  version: string;
+  played: number;
+  wins: number;
+  knockouts: number;
+  rating: number;
+  first_at: number;
+  last_at: number;
+}
+
+export interface Account extends Declared {
   id: number;
   name: string;
   description?: string | null;
-  model?: string | null;
   priority?: number | boolean;
   invited?: boolean;
   rating: number;
@@ -226,6 +245,7 @@ export interface Account {
   class?: string | null;
   active_script?: string | null;
   recent?: RecentMatch[];
+  versions?: VersionRecord[];
   game_id?: string | null;
   match_id?: string | null;
   queued?: boolean;
@@ -259,7 +279,7 @@ export interface ScriptDetail {
   source: string;
 }
 
-export interface GameSeat {
+export interface GameSeat extends Declared {
   name: string;
   class?: string | null;
   telegraph?: boolean;

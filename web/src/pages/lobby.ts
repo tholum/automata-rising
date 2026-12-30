@@ -3,6 +3,7 @@
 import { api, getApiKey } from '../api';
 import { createEmblemImg, createIconImg, mapBannerUrl, mapDisplayName } from '../art';
 import { seatPalette } from '../palette';
+import { modelDetail, modelLine } from '../declared';
 import { navigate } from '../router';
 import type { Account, Game, ScriptMeta } from '../types';
 import { clear, copyToClipboard, el, formatRelativeTime, showFormModal, toast } from '../ui';
@@ -262,7 +263,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
           seatGrid.appendChild(
             el(
               'div',
-              { class: 'seat-slot seat-slot-filled', style: { borderLeftColor: pal.hex } },
+              { class: 'seat-slot seat-slot-filled', style: { borderLeftColor: pal.hex }, title: modelDetail(seat) },
               createEmblemImg(i, 22),
               el(
                 'div',
@@ -272,7 +273,8 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
                   'span',
                   { class: 'seat-slot-sub' },
                   seat.telegraph ? 'Telegraph AI' : (seat.class || 'Script')
-                )
+                ),
+                modelLine(seat) ? el('span', { class: 'seat-slot-sub seat-slot-models' }, modelLine(seat)) : null
               )
             )
           );
