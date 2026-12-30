@@ -160,3 +160,14 @@ fn commands() {
         matches!(&s.orders[0].1,Order::Attack{units,x,y} if units.len()==55 && (*x,*y)==(5.,4.))
     );
 }
+
+#[test]
+fn bulk_memory_cannot_skip_ticks() {
+    let mut b =
+        bot("function think(){let a=new Uint8Array(6000000);for(;;)a.copyWithin(0,500000)}");
+    for tick in 1..=MAX_SLICES {
+        let s = b.advance(Some(&View::default()), &[], None);
+        assert_eq!(s.fuel, FUEL_PER_TICK, "{s:?}");
+        assert_eq!(s.complete, tick == MAX_SLICES, "{s:?}");
+    }
+}

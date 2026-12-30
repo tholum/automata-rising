@@ -28,7 +28,14 @@ static void send(int channel, JSValueConst value) {
     size_t len;
     const char *s = JS_ToCStringLen(ctx, &len, value);
     if (s) {
-        output(channel, s, len);
+        // Copy in the guest before crossing the host boundary. Volatile
+        // prevents the compiler folding the per-byte metering into a bulk op.
+        static volatile char staging[2048];
+        size_t cap = channel == 0 ? 512 : channel == 1 ? 2048 : 1024;
+        size_t count = len < cap ? len : cap;
+        for (size_t i = 0; i < count; ++i) staging[i] = s[i];
+        if (channel != 1 || len <= cap)
+            output(channel, (const char *)staging, count);
         JS_FreeCString(ctx, s);
     }
 }
