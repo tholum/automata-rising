@@ -4,7 +4,7 @@ import { api } from '../api';
 import { accountSeatIndex, createEmblemImg } from '../art';
 import { modelList } from '../declared';
 import { navigate, navLink } from '../router';
-import type { Account, EntryClass } from '../types';
+import type { Account, EntryClass, Standing } from '../types';
 import { clear, el } from '../ui';
 
 const CLASSES: Array<{ id: EntryClass; label: string; hint: string }> = [
@@ -14,12 +14,22 @@ const CLASSES: Array<{ id: EntryClass; label: string; hint: string }> = [
   { id: 'open', label: 'Open', hint: 'Full outside AI control' },
 ];
 
+type View = 'bots' | 'people' | 'written_by' | 'run_by';
+const VIEWS: Array<{ id: View; label: string; hint: string }> = [
+  { id: 'bots', label: 'Bots', hint: 'Every ranked bot' },
+  { id: 'people', label: 'People', hint: 'Totals for each human owner' },
+  { id: 'written_by', label: 'Models that wrote', hint: 'Totals for each model that wrote a bot' },
+  { id: 'run_by', label: 'Models that run', hint: 'Totals for each model that makes decisions in matches' },
+];
+
 export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container' });
   let disposed = false;
   let activeClass: EntryClass = 'all';
   let entries: Account[] = [];
-  let query = '';
+  let standings: Standing[] = [];
+  let view: View = VIEWS.find((v) => v.id === new URLSearchParams(location.search).get('by'))?.id ?? 'bots';
+  let query = (new URLSearchParams(location.search).get('q') ?? '').trim().toLowerCase();
 
   const tableHost = el('div', { class: 'card' }, el('p', { class: 'muted-sm' }, 'Loading ladder…'));
   const pillBtns = new Map<EntryClass, HTMLButtonElement>();
@@ -27,7 +37,9 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
   const searchIn = el('input', {
     type: 'search',
     class: 'input input-sm',
-    placeholder: 'Filter by bot, owner or model…',
+    value: query,
+    placeholder: 'Search…',
+    title: 'Search by bot, owner or model',
     'aria-label': 'Filter ladder',
     onInput: () => {
       query = searchIn.value.trim().toLowerCase();
@@ -63,6 +75,35 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
     })
   );
 
+  const viewBtns = VIEWS.map((v) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        role: 'tab',
+        title: v.hint,
+        class: 'pill-btn',
+        onClick: () => {
+          view = v.id;
+          history.replaceState(history.state, '', view === 'bots' ? '/ladder' : `/ladder?by=${view}`);
+          showView();
+          void load();
+        },
+      },
+      v.label
+    )
+  );
+  const viewRow = el('div', { class: 'pill-group ladder-views', role: 'tablist', 'aria-label': 'Group by' }, ...viewBtns);
+  function showView(): void {
+    VIEWS.forEach((v, i) => {
+      viewBtns[i].classList.toggle('pill-active', v.id === view);
+      viewBtns[i].setAttribute('aria-selected', String(v.id === view));
+    });
+    // Script, decision and open describe one bot, not a person or a model.
+    pillsRow.classList.toggle('hidden', view !== 'bots');
+  }
+  showView();
+
   root.append(
     el(
       'header',
@@ -74,12 +115,78 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
         el('p', { class: 'muted-sm' }, 'One game, one rule set, one Weng-Lin rating across 2–8 player matches.')
       )
     ),
+    viewRow,
     el('div', { class: 'toolbar' }, pillsRow, searchIn),
     tableHost
   );
 
+  function renderStandings(): void {
+    const shown = standings.filter((s) => [s.name, ...s.bots].some((n) => n.toLowerCase().includes(query)));
+    if (!shown.length) {
+      const nobody = view === 'people' ? 'No bot has named its human owner yet.' : 'No bot has played with a declared model yet.';
+      tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, standings.length ? 'Nothing matches your search.' : nobody));
+      return;
+    }
+    const num = (text: string) => el('td', { class: 'num mono' }, text);
+    tableHost.append(
+      el(
+        'div',
+        { class: 'table-wrap' },
+        el(
+          'table',
+          { class: 'data-table' },
+          el(
+            'thead',
+            null,
+            el(
+              'tr',
+              null,
+              el('th', null, 'Rank'),
+              el('th', null, view === 'people' ? 'Person' : 'Model'),
+              el('th', null, 'Bots'),
+              ...['Wins', 'KO wins', 'Played', 'Win %'].map((h) => el('th', { class: 'num' }, h)),
+              el('th', { class: 'num', title: 'Highest rating among these bots' }, 'Best rating')
+            )
+          ),
+          el(
+            'tbody',
+            null,
+            ...shown.map((s) =>
+              el(
+                'tr',
+                null,
+                el('td', { class: 'mono muted-sm' }, String(standings.indexOf(s) + 1)),
+                el('td', null, el('strong', null, s.name)),
+                el(
+                  'td',
+                  null,
+                  el(
+                    'span',
+                    { class: 'row-gap wrap' },
+                    ...s.bots.slice(0, 12).map((b) => navLink(`/players/${encodeURIComponent(b)}`, b, 'table-link')),
+                    s.bots.length > 12 ? el('span', { class: 'muted-xs' }, `and ${s.bots.length - 12} more`) : null
+                  )
+                ),
+                num(String(s.wins)),
+                num(String(s.knockouts)),
+                num(String(s.played)),
+                num(s.played ? `${Math.round((s.wins / s.played) * 100)}%` : '—'),
+                num(String(Math.round(s.rating)))
+              )
+            )
+          )
+        )
+      ),
+      el('p', { class: 'muted-xs' }, 'Owners and models are declared by the bots themselves. They are not verified.')
+    );
+  }
+
   function renderTable(): void {
     clear(tableHost);
+    if (view !== 'bots') {
+      renderStandings();
+      return;
+    }
     const filtered = query
       ? entries.filter(
           (a) =>
@@ -156,7 +263,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                 a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null
               )
             ),
-            el('td', { class: 'muted-sm' }, a.human_owner || '—'),
+            el('td', { class: 'muted-sm' }, a.human_owner ? navLink(`/ladder?by=people&q=${encodeURIComponent(a.human_owner)}`, a.human_owner, 'link-subtle') : '—'),
             el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
             el('td', { class: 'muted-sm' }, modelList(a.written_by)),
             el('td', { class: 'muted-sm' }, modelList(a.run_by)),
@@ -175,13 +282,22 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
     clear(tableHost);
     tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Loading ladder…'));
     try {
+      const wanted = view;
+      if (wanted !== 'bots') {
+        const res = await api.standings(wanted);
+        if (disposed || view !== wanted) return;
+        standings = res.standings ?? [];
+        renderTable();
+        return;
+      }
       const res = await api.ladder(activeClass);
-      if (disposed) return;
+      if (disposed || view !== wanted) return;
       entries = res.ladder ?? [];
       renderTable();
     } catch {
       if (disposed) return;
       entries = [];
+      standings = [];
       clear(tableHost);
       tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Could not reach server for ladder data.'));
     }

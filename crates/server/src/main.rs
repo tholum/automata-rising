@@ -149,8 +149,8 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
                 }
                 Integer(v) => json!(v),
                 Real(v) => json!(v),
-                // Lists of model names, stored as JSON.
-                Text(t) if matches!(*k, "written_by" | "run_by") => {
+                // Lists of names, held as JSON.
+                Text(t) if matches!(*k, "written_by" | "run_by" | "bots") => {
                     serde_json::from_slice(t).unwrap_or(V::Null)
                 }
                 Text(t) => json!(String::from_utf8_lossy(t)),
@@ -250,8 +250,11 @@ impl Core {
                   played integer default 0,wins integer default 0,knockouts integer default 0,
                   rating real,written_by text,run_by text,first_at integer,last_at integer,
                   primary key(owner,version));
-                 insert into versions(owner,version,played,wins,rating,first_at,last_at)
-                  select id,'',played,wins,mu-3*sigma,created_at,last_game from accounts where played>0;
+                 insert into versions(owner,version,played,wins,knockouts,rating,first_at,last_at)
+                  select id,'',played,wins,(select count(*) from games g
+                    where g.status='finished' and data->>'$.result.how'='knockout'
+                    and data->>('$.seats['||(data->>'$.result.winner')||'].owner')=accounts.id),
+                   mu-3*sigma,created_at,last_game from accounts where played>0;
                  commit;",
             )?;
         }

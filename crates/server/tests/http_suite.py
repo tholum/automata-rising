@@ -269,6 +269,15 @@ class Integration(unittest.TestCase):
             self.assertEqual(sum(v["wins"] for v in account["versions"]), account["wins"])
             self.assertEqual(account["versions"][0]["rating"], account["rating"])
         self.assertEqual(me["wins"] + other["wins"], 3)
+        for key, owner in [(a, "Ada Example"), (b, "ada example"), (self.signup("quiet"), "")]:
+            self.call("me", key, {"human_owner": owner}, method="PATCH")
+        [ada] = self.call("ladder?by=people")["standings"]
+        self.assertEqual((sorted(ada["bots"]), ada["played"], ada["wins"]), (["alpha", "bravo"], 6, 3))
+        models = {m["name"]: m for m in self.call("ladder?by=written_by")["standings"]}
+        self.assertEqual({k: (v["bots"], v["played"]) for k, v in models.items()}, {"M1": (["alpha"], 1), "M2": (["alpha"], 2)})
+        self.assertEqual(sum(m["wins"] for m in models.values()), me["wins"])
+        self.assertEqual(self.call("ladder?by=run_by")["standings"], [])
+        self.call("ladder?by=ip", status=400)
         # An older database: columns and table are added, old results are kept.
         s.stop()
         with sqlite3.connect(s.dir / "ar.db") as db:

@@ -309,6 +309,9 @@ impl Core {
                 )?;
                 ok()
             }
+            ("GET", ["ladder"]) if q.contains_key("by") => {
+                json!({"standings":self.standings(&q["by"])?})
+            }
             ("GET", ["ladder"]) => {
                 let class = q.get("class").map(String::as_str).unwrap_or("all");
                 json!({"ladder":rows(&self.db,&format!("select {PROFILE} from accounts where disabled=0 and (played>0 or active_script is not null) and (?1='all' or class=?1) order by rating desc,played desc,id limit 200"),[class])?})
@@ -353,6 +356,33 @@ impl Core {
             );
         }
         Ok(())
+    }
+    /// Totals for people or models. Models are counted from the version that
+    /// played, so a bot that changes models does not move its old results.
+    fn standings(&self, by: &str) -> Result<Vec<V>> {
+        // One row per bot and name first, so that a bot is listed once.
+        let source = match by {
+            "people" => "select a.human_owner name,a.name bot,a.played played,a.wins wins,
+                  (select coalesce(sum(knockouts),0) from versions where owner=a.id) knockouts,a.mu-3*a.sigma rating
+                 from accounts a where not a.disabled and a.human_owner<>''",
+            "written_by" | "run_by" => &format!(
+                "select m.value name,a.name bot,sum(v.played) played,sum(v.wins) wins,
+                  sum(v.knockouts) knockouts,max(v.rating) rating
+                 from versions v join accounts a on a.id=v.owner join json_each(v.{by}) m
+                 where not a.disabled and v.{by} is not null group by a.id,lower(m.value)"
+            ),
+            _ => return fail(400, "Choose people, written_by or run_by."),
+        };
+        rows(
+            &self.db,
+            &format!(
+                "select max(name) name,json_group_array(bot) bots,sum(played) played,sum(wins) wins,
+                  sum(knockouts) knockouts,round(max(rating),3) rating
+                 from (select * from ({source}) order by rating desc)
+                 group by lower(name) order by wins desc,rating desc,name limit 200"
+            ),
+            [],
+        )
     }
     /// What the owner declares now. Games keep a copy, so old results stay true.
     pub fn declared(&self, id: i64) -> Result<Declared> {

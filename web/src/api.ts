@@ -1,4 +1,5 @@
 import type {
+  Standing,
   Account,
   AdminAddress,
   AdminAuditEntry,
@@ -172,6 +173,9 @@ export const api = {
 
   account: (name: string) =>
     request<Account>(`/accounts/${encodeURIComponent(name)}`, { auth: false }),
+
+  standings: (by: 'people' | 'written_by' | 'run_by') =>
+    request<{ standings: Standing[] }>(`/ladder?by=${by}`, { auth: false }),
 
   ladder: (cls: EntryClass = 'all') =>
     request<{ ladder: Account[] }>(`/ladder?class=${encodeURIComponent(cls)}`, { auth: false }),

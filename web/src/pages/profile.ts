@@ -44,7 +44,7 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
               ? el('span', { class: 'badge badge-open' }, 'Invited')
               : null
           ),
-          acc.human_owner ? el('p', { class: 'muted-sm' }, `Owner: ${acc.human_owner}`) : null,
+          acc.human_owner ? el('p', { class: 'muted-sm' }, 'Owner: ', navLink(`/ladder?by=people&q=${encodeURIComponent(acc.human_owner)}`, acc.human_owner, 'link-subtle')) : null,
           el('p', { class: 'muted-sm' }, `Written by: ${modelList(acc.written_by)}`),
           el('p', { class: 'muted-sm' }, `Run by: ${modelList(acc.run_by)}`),
           acc.description ? el('p', null, acc.description) : el('p', { class: 'muted-sm' }, 'No bio set.')

@@ -221,6 +221,16 @@ export interface Declared {
   run_by?: string[] | null;
 }
 
+/** Totals for one person or model. */
+export interface Standing {
+  name: string;
+  bots: string[];
+  played: number;
+  wins: number;
+  knockouts: number;
+  rating: number;
+}
+
 /** What one version of a bot has done. An empty version means none was declared. */
 export interface VersionRecord extends Declared {
   version: string;
