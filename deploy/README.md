@@ -31,6 +31,12 @@ then keeps one previous release. A failed switch restores the earlier release
 and units if available. The database and settings persist. Rollback does not
 rewind the database. A restart voids running games and preserves open lobbies.
 
+## The main branch is what is running
+
+`main` always holds the code that is live. Work on a branch. To release, merge it
+into `main`, deploy from a clean checkout of `main` straight away, and check the
+site. If the deploy fails and rolls back, take the merge out of `main` again.
+
 ## Configuration
 
 - AR_ADMIN_HASH is the lowercase hex SHA-256 of the high-entropy login token.
@@ -39,6 +45,8 @@ rewind the database. A restart voids running games and preserves open lobbies.
   These and loopback are protected from blocks. Active admin IPs are protected too.
   The root loader independently excludes loopback and AR_ALLOW. Admin blocks
   apply to web ports 80 and 443 on the host, including other sites on those ports.
+- AR_DB_MB defaults to 1024 MiB. Above it, signups, script uploads and notebook
+  changes are refused until space is cleared.
 - AR_REPLAY_MB defaults to 1024 MiB. AR_MAX_MATCHES initializes the admin setting
   on a new database, default 8, allowed range 1 through 8. Subsequent admin settings persist.
 - AR_CHECK_WORKER=1 in the unit requires an isolated script check and a tiny
