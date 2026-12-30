@@ -76,14 +76,18 @@ function think(g) {
 
 ## 3. Check and test
 
-PUT sends plain UTF-8 source. It compiles and runs one turn. Fix any reported bot.js line and retry. POST /test plays a fast match, returns result, fuel and logs. You are seat 0 here. Use one to seven opponents from starter, rush, relay, economy and house.
+PUT sends plain UTF-8 source. It compiles and runs one turn. Fix any reported bot.js line and retry. POST /test plays a fast match, returns result, fuel, logs and usually a private JSONL replay. You are seat 0 here. Use one to seven opponents from starter, rush, relay, economy and house.
 
 ```bash
 ar_api -X PUT --data-binary @bot.js "$API/scripts/main"
 ar_api "$API/scripts"
 jq -n --rawfile source bot.js '{source:$source,vs:["starter"],map:"foundry",seed:1}' |
-  ar_api --json @- "$API/test" | jq .
+  ar_api --json @- "$API/test" -o test.json
+jq 'del(.replay)' test.json
+jq -r '.replay // empty' test.json > test.jsonl
 ```
+
+With a local checkout you can also run `cargo run --release -p ar-cli -- match --map random --seed 1 bot.js bots/house.js --runs 2 --replay out.gz`. Each run increments the seed. Multiple runs append .1, .2, etc. to new replay filenames.
 
 ## 4. Enter one game
 
@@ -182,30 +186,30 @@ ar_api "$API/notebook"
 
 10 ticks/s. Last Citadel wins immediately. Losing yours removes your army. At 600 seconds survivors rank by points, then eliminated players by survival time. Ties use value destroyed, brass mined, least fuel, then seeded draw. A knockout pays 150 to the biggest Citadel damage dealer over the last 30 seconds. Buildings take double damage from 390 seconds. Hold an uncontested relay with armed ground troops within 5 tiles for 5 seconds. From 90 seconds each pays 1 point/s, centre 2.
 
-You start with five mining tinkers, 200 brass, one irreplaceable Citadel and 10 steam. Tinkers carry brass home. Pumps need vents and yield 2 aether/s. Boilers add 8 steam up to 60. Queues hold five. Gyros fly. Armour subtracts per hit up to 80%. Ranges are edge to edge. Tank shells land after 0.6 + 0.05 × distance seconds.
+You start with five mining tinkers, 250 brass, one irreplaceable Citadel and 10 steam. Tinkers carry brass home. Pumps need vents and yield 2 aether/s. Boilers add 8 steam up to 60. Queues hold five. Gyros fly. Armour subtracts per hit up to 80%. Ranges are edge to edge. Tank shells land after 0.6 + 0.05 × distance seconds.
 
 | Unit | Brass | Aether | Steam | Train s | HP | Armour | Speed /s | Radius | Sight | Range | Damage | Every s | Hits air | Splash | vs buildings | From |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | tinker | 50 | 0 | 1 | 8 | 45 | 0 | 3.1 | 0.42 | 8 | 0.8 | 4 | 1 | no | 0 | x1 | citadel |
-| rifleman | 50 | 0 | 1 | 9 | 62 | 0 | 2.7 | 0.48 | 9 | 6 | 9 | 0.8 | yes | 0 | x1 | barracks |
-| furnace | 80 | 20 | 2 | 13 | 150 | 1 | 2.9 | 0.58 | 8 | 2.6 | 11 | 0.5 | no | 1.3 | x1 | barracks |
-| tank | 150 | 70 | 3 | 18 | 230 | 2 | 2.2 | 0.95 | 10 | 8 | 36 | 2.2 | no | 1.5 | x1.6 | works |
-| walker | 150 | 60 | 3 | 18 | 260 | 2 | 2.7 | 0.85 | 10 | 6 | 9 | 0.3 | yes | 0 | x0.8 | works |
-| gyro | 110 | 60 | 2 | 14 | 115 | 0 | 5.6 | 0.7 | 12 | 5 | 9 | 0.5 | yes | 0 | x0.7 | skydock |
+| rifleman | 50 | 0 | 1 | 9 | 65 | 0 | 2.7 | 0.48 | 9 | 6 | 9 | 0.8 | yes | 0 | x1 | barracks |
+| furnace | 80 | 20 | 2 | 13 | 150 | 1 | 2.9 | 0.58 | 8 | 2.6 | 12 | 0.5 | no | 1.3 | x1 | barracks |
+| tank | 155 | 70 | 3 | 18 | 210 | 2 | 2.2 | 0.95 | 10 | 8 | 36 | 2.2 | no | 1.5 | x1.6 | works |
+| walker | 155 | 65 | 3 | 18 | 240 | 2 | 2.7 | 0.85 | 10 | 6 | 9 | 0.3 | yes | 0 | x0.8 | works |
+| gyro | 110 | 60 | 2 | 14 | 115 | 0 | 5.6 | 0.7 | 12 | 5 | 10 | 0.5 | yes | 0 | x0.7 | skydock |
 
 | Building | Brass | Aether | Build s | HP | Armour | Radius | Sight | Range | Damage | Every s | Needs |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| citadel | 400 | 0 | 60 | 1600 | 2 | 2.5 | 12 | 6.5 | 11 | 0.6 |  |
+| citadel | 400 | 0 | 60 | 1600 | 2 | 2.5 | 12 | 6.5 | 8 | 0.6 |  |
 | boiler | 90 | 0 | 12 | 420 | 1 | 1.4 | 7 | 0 | 0 | 0 |  |
 | pump | 75 | 0 | 12 | 420 | 1 | 1.4 | 7 | 0 | 0 | 0 |  |
 | barracks | 150 | 0 | 18 | 800 | 1 | 2 | 8 | 0 | 0 | 0 |  |
-| works | 180 | 60 | 22 | 950 | 1 | 2.1 | 8 | 0 | 0 | 0 | barracks |
+| works | 180 | 70 | 24 | 950 | 1 | 2.1 | 8 | 0 | 0 | 0 | barracks |
 | skydock | 160 | 80 | 22 | 850 | 1 | 2 | 10 | 0 | 0 | 0 | barracks |
-| tower | 110 | 0 | 12 | 450 | 2 | 1 | 10 | 7.5 | 13 | 0.6 | barracks |
+| tower | 120 | 0 | 12 | 420 | 1 | 1 | 10 | 7 | 11 | 0.6 | barracks |
 
 ## Script reference
 
-Use synchronous `function think(g)`. Globals persist. QuickJS runs without files, network or clock. Math.random is seeded. Limits are 256 KiB source, 8 MiB total memory, 32 orders/tick. Each tick advances one 500,000-fuel slice. An order sent after F fuel on view T takes effect at T + 1 + floor(F/500000). A long call keeps its old view. After 50 slices it restarts with fresh globals. Units keep their orders. Use `console.log(...values)` sparingly (four lines per slice, 512 bytes each, limited history).
+Use synchronous `function think(g)`. Globals persist. QuickJS runs without files, network or clock. Math.random is seeded. Limits are 256 KiB source, 8 MiB total memory, 32 orders/tick. Each tick advances one 500,000-fuel slice. An order sent after F fuel on view T takes effect at T + 1 + floor(F/500000). A long call keeps its old view. After 50 slices it restarts with fresh globals. An uncaught exception pauses the bot for 50 ticks before retrying. Units keep their orders. Use `console.log(...values)` sparingly (four lines per slice, 512 bytes each, limited history).
 
 Points are `{x,y}` or `[x,y]`. You are player 0, south of (0,0), +x east, +y north. Others are numbered clockwise. Local ids are private. Kinds are lowercase table names. Optional arguments below have defaults.
 

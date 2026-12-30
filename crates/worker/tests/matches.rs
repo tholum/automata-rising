@@ -184,3 +184,98 @@ fn bad_script_does_not_stop_other_seats() {
         assert!(!errors.contains(&1));
     }
 }
+
+#[test]
+fn cannot_spoof_timeout_to_skip_error_backoff() {
+    let mut logs = vec![];
+    play(
+        &start("function think(){throw 'exceeded 50 fuel slices'}"),
+        || None,
+        |msg| {
+            if let WorkerOut::Log { seat: 0, tick, .. } = msg {
+                logs.push(*tick);
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(logs, [0, 50]);
+}
+
+#[test]
+fn repeated_control_does_not_reset_a_group_or_buy_extra_units() {
+    let mut orders = Vec::new();
+    let mut cfg = start(
+        "function think(g){g.train('tinker',6);g.train('tinker',6);g.group('workers').hold()}",
+    );
+    cfg.seats[1].script = Some("function think(g){ if(g.tick>=315) g.resign() }".into());
+    let mut snapshots = vec![];
+    play(
+        &cfg,
+        || None,
+        |msg| {
+            match msg {
+                WorkerOut::Frame(frame) => orders.extend(
+                    frame
+                        .orders
+                        .iter()
+                        .filter(|o| o.seat == 0)
+                        .map(|o| o.order.clone()),
+                ),
+                WorkerOut::Snapshot { tick, sim } => {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    let sim: ar_sim::Sim = postcard::from_bytes(&STANDARD.decode(sim)?)?;
+                    assert_eq!(sim.tick(), *tick);
+                    snapshots.push(*tick);
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(snapshots, [0, 300]);
+    assert_eq!(
+        orders
+            .iter()
+            .filter(|o| matches!(o, Order::Train { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        orders
+            .iter()
+            .filter(|o| matches!(o, Order::Hold { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn huge_coordinates_cannot_corrupt_replay() {
+    // Exercise the worker boundary even if the script changes SDK builtins.
+    let cfg = start(
+        r#"function think(g){
+        if (g.tick === 0) {
+            Math.fround = x => x;
+            g.units()[0].move([1e100,0]);
+            g.rally([0,-1e300]);
+            g.build("tower",1,[1e90,1e80]);
+        }
+    }"#,
+    );
+    let mut frames = 0;
+    play(
+        &cfg,
+        || None,
+        |msg| {
+            if let WorkerOut::Frame(f) = msg {
+                let _: Frame = serde_json::from_slice(&serde_json::to_vec(f)?)?;
+                frames += 1;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(frames > 0);
+}

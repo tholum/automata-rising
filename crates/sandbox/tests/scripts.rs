@@ -64,7 +64,8 @@ fn starter() {
     eprintln!("60-unit starter peak: {max} fuel");
 }
 
-fn call(b: &mut Bot, v: &View) -> (Vec<(u32, Order)>, Vec<String>, Option<String>, u64) {
+type Outcome = (Vec<(u32, Order)>, Vec<String>, Option<String>, u64);
+fn call(b: &mut Bot, v: &View) -> Outcome {
     let mut orders = vec![];
     let mut logs = vec![];
     let mut fuel = 0;
@@ -170,4 +171,104 @@ fn bulk_memory_cannot_skip_ticks() {
         assert_eq!(s.fuel, FUEL_PER_TICK, "{s:?}");
         assert_eq!(s.complete, tick == MAX_SLICES, "{s:?}");
     }
+}
+
+#[test]
+fn lazy_tables_and_single_unit_api() {
+    let mut v = army();
+    v.players = vec![
+        PlayerView {
+            alive: true,
+            points: 0,
+            base_x: 0.,
+            base_y: -20.,
+        },
+        PlayerView {
+            alive: true,
+            points: 2,
+            base_x: 14.,
+            base_y: 10.,
+        },
+        PlayerView {
+            alive: true,
+            points: 1,
+            base_x: -14.,
+            base_y: 10.,
+        },
+    ];
+    v.enemy_units.push(UnitView {
+        id: 80,
+        owner: 2,
+        state: None,
+        cooldown: None,
+        ..v.units[5].clone()
+    });
+    v.buildings.push(BuildingView {
+        id: 71,
+        owner: 0,
+        kind: BuildingKind::Barracks,
+        x: 1.,
+        y: 2.,
+        hp: 500.,
+        max_hp: 800.,
+        built: 1.,
+        queue: vec![UnitKind::Furnace],
+        seen_tick: 42,
+    });
+    v.enemy_buildings.push(BuildingView {
+        id: 81,
+        owner: 2,
+        queue: vec![],
+        seen_tick: 20,
+        ..v.buildings[0].clone()
+    });
+    v.shells.push(ShellView {
+        owner: 2,
+        x: 1.,
+        y: 2.,
+        land_tick: 45,
+        radius: 1.5,
+        damage: 36.,
+    });
+    v.relays.push(RelayView {
+        id: 0,
+        x: 0.,
+        y: 0.,
+        owner: None,
+        capturing: Some(1),
+        progress: 0.5,
+        worth: 2,
+    });
+    v.ores.push(OreView {
+        id: 4,
+        x: 0.,
+        y: -10.,
+        amount: 500.,
+    });
+    v.events.push(Event::UnitReady {
+        id: 60,
+        kind: UnitKind::Rifleman,
+    });
+    let mut b = bot(r#"function think(g){
+        console.log(g.map.map,g.players.length,g.weakestEnemy().id,g.nearestRelayNotMine().worth,
+                    g.count("furnace"),g.buildings()[0].queue[0],g.enemyBuildings[0].seenTick,
+                    g.enemies[0].cooldown===null,g.shells()[0].landTick,g.events[0].type);
+        const miners=g.units("tinker");
+        miners[0].mine(g.ores[0]);
+        miners[1].repair(g.buildings()[0]);
+        miners[2].move([1,2]);
+        const rifles=g.units("rifleman");
+        rifles[0].target(g.enemies[0]);
+        g.group("scouts",rifles.slice(1,3)).attack(g.weakestEnemy());
+    }"#);
+    let (orders, logs, error, _) = call(&mut b, &v);
+    assert_eq!(error, None);
+    assert_eq!(logs, ["foundry 3 2 2 1 furnace 20 true 45 unit_ready"]);
+    assert!(matches!(&orders[0].1,Order::Mine{units,ore:Some(4)} if units==&[1]));
+    assert!(matches!(&orders[1].1,Order::Repair{units,target:71} if units==&[2]));
+    assert!(matches!(&orders[2].1,Order::Move{units,..} if units==&[3]));
+    assert!(matches!(&orders[3].1,Order::Target{units,target:80} if units==&[6]));
+    assert!(
+        matches!(&orders[4].1,Order::Attack{units,x,y} if units==&[7,8] && (*x,*y)==(-14.,10.))
+    );
 }

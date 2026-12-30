@@ -13,6 +13,8 @@
   const point = a => {
     if (Array.isArray(a)) a = {x:a[0],y:a[1]};
     if (!Number.isFinite(a?.x) || !Number.isFinite(a?.y)) throw TypeError("expected {x,y} or [x,y]");
+    if (!Number.isFinite(Math.fround(a.x)) || !Number.isFinite(Math.fround(a.y)))
+      throw RangeError("point outside numeric range");
     return {x:a.x,y:a.y};
   };
   const send = o => write(1,JSON.stringify(o));

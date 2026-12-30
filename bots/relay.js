@@ -13,5 +13,7 @@ function think(g) {
   }
   if (g.brass >= 200) g.build("barracks", 2);
   const side = g.relays.find(r => r.id && r.owner !== 0);
-  g.group("army").attack(side || g.nearestRelayNotMine() || g.weakestEnemy());
+  // Bridges make a frontal approach risky. Keep to the outer route.
+  const middle = g.map.map !== "causeway" && g.nearestRelayNotMine();
+  g.group("army").attack(side || middle || g.weakestEnemy());
 }

@@ -39,6 +39,7 @@ pub struct Slice {
     pub error: Option<String>,
     pub fuel: u64,
     pub complete: bool,
+    pub timed_out: bool,
 }
 
 #[derive(Default)]
@@ -161,9 +162,9 @@ impl Vm {
     }
     async fn call(mut self, packet: Vec<u8>, bytes: usize) -> (Self, Result<()>) {
         let status = async {
+            self.store.set_fuel(LIMIT)?;
             ensure!(packet.len() <= INPUT, "view too large");
             self.memory.write(&mut self.store, self.ptr, &packet)?;
-            self.store.set_fuel(LIMIT)?;
             let ret = self
                 .step
                 .call_async(
@@ -260,12 +261,16 @@ impl Bot {
         self.slices += 1;
         match poll {
             Poll::Pending if self.slices < MAX_SLICES => return result,
-            Poll::Pending => result.error = Some("exceeded 50 fuel slices; restarting".into()),
+            Poll::Pending => {
+                result.timed_out = true;
+                result.error = Some("exceeded 50 fuel slices; restarting".into());
+            }
             Poll::Ready((vm, status)) => {
                 let left = vm.store.get_fuel().unwrap_or_default();
                 result.fuel =
                     (LIMIT - left).saturating_sub((self.slices - 1) as u64 * FUEL_PER_TICK);
                 if let Err(e) = status {
+                    result.timed_out = left == 0;
                     result.error.get_or_insert_with(|| {
                         if left == 0 {
                             "exceeded 50 fuel slices; restarting".into()

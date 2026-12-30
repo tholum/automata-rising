@@ -46,6 +46,7 @@ struct Seat {
     groups: Vec<GroupOrder>,
     log_budget: usize,
     load: f32,
+    call_fuel: u64,
     retry_at: u32,
     // Last non-overlapping control orders, bounded by the army size.
     controls: Vec<Order>,
@@ -59,6 +60,17 @@ fn ids(order: &Order) -> Option<&[u32]> {
         | Order::Mine { units, .. }
         | Order::Repair { units, .. } => Some(units),
         _ => None,
+    }
+}
+// A valid finite JS number can overflow f32 during deserialization. JSON
+// writes infinity as null, which would poison the replay for every seat.
+fn finite(order: &Order) -> bool {
+    match order {
+        Order::Move { x, y, .. } | Order::Attack { x, y, .. } | Order::Rally { x, y, .. } => {
+            x.is_finite() && y.is_finite()
+        }
+        Order::Build { x, y, .. } => x.is_none_or(f32::is_finite) && y.is_none_or(f32::is_finite),
+        _ => true,
     }
 }
 impl Seat {
@@ -75,6 +87,7 @@ impl Seat {
             groups: vec![],
             log_budget: 32768,
             load: 0.,
+            call_fuel: 0,
             retry_at: 0,
             controls: vec![],
         }
@@ -217,22 +230,22 @@ impl Seat {
         if let Some(bot) = self.bot.as_mut().filter(|_| tick >= self.retry_at) {
             let slice = bot.advance(view.as_ref(), &self.groups, self.memo.as_deref());
             *total += slice.fuel;
-            self.load = slice.fuel as f32 / FUEL_PER_TICK as f32;
+            self.call_fuel += slice.fuel;
+            self.load = self.call_fuel as f32 / FUEL_PER_TICK as f32;
+            if slice.complete {
+                self.call_fuel = 0;
+            }
             // The same view can trigger two successive requests before the
             // first purchase is reflected. Never buy the last unit twice.
             for (when, order) in slice.orders {
                 if matches!(order, Order::Build { .. } | Order::Train { .. })
-                    && due.contains(&order)
+                    && (due.contains(&order) || self.pending.iter().any(|(_, o)| o == &order))
                 {
                     continue;
                 }
                 self.pending.push((when, order));
             }
-            if slice
-                .error
-                .as_ref()
-                .is_some_and(|s| !s.starts_with("exceeded 50 fuel slices"))
-            {
+            if slice.error.is_some() && !slice.timed_out {
                 // Bound repeated construction costs on persistent exceptions.
                 self.retry_at = tick + MAX_SLICES;
             }
@@ -258,7 +271,7 @@ impl Seat {
         due.truncate(MAX_ORDERS_PER_TICK.saturating_sub(direct.len()));
         due.extend(direct);
         for order in due.into_iter().take(MAX_ORDERS_PER_TICK) {
-            if !self.repeat(&order) {
+            if finite(&order) && !self.repeat(&order) {
                 orders.push(SeatOrder { seat, order });
             }
         }
