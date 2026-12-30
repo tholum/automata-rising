@@ -18,7 +18,7 @@ import {
   type TelegramEntry,
 } from '../types';
 import { clear, copyToClipboard, el, formatTickClock, prefersReducedMotion, toast } from '../ui';
-import { ArenaAudio } from './audio';
+import { ArenaSound } from '../audio';
 import { CameraController } from './camera';
 import { ArenaMinimap } from './minimap';
 import { Renderer2D, type ArenaRenderer } from './renderer2d';
@@ -66,7 +66,7 @@ export class ArenaView {
   private renderer: ArenaRenderer | null = null;
   private want3D = true;
   private camera = new CameraController();
-  private audio = new ArenaAudio();
+  private audio = new ArenaSound();
   private minimap: ArenaMinimap | null = null;
 
   private sim: SimHandle | null = null;
@@ -610,6 +610,7 @@ export class ArenaView {
     this.camera.configureMap(map);
     this.minimap?.setMap(map);
     this.renderer?.setMap(map, this.header.names);
+    this.audio.setMap(map.map);
     this.currState = this.sim.render();
     this.prevRelayOwners = this.currState.relays.map((r) => r.owner);
     this.latestLoad = this.sim.latestLoad();
@@ -651,6 +652,7 @@ export class ArenaView {
   private async seekToTick(targetTick: number): Promise<void> {
     if (!this.header || this.isLive) return;
     const clamped = Math.max(0, Math.min(this.maxKnownTick, Math.round(targetTick)));
+    this.audio.seek();
     const isDemo = this.source.kind === 'demo';
     const cb = {
       onTelegram: (seat: number, tick: number, text: string) => {
@@ -719,7 +721,7 @@ export class ArenaView {
     this.currState = st;
     this.renderer?.pushState(st);
     this.camera.observeState(st);
-    this.audio.playFxList(st.fx);
+    this.audio.update(st, st.fx, this.camera, this.isLive ? 1 : this.speed);
 
     // Detect relay captures
     st.relays.forEach((r, idx) => {
@@ -732,7 +734,6 @@ export class ArenaView {
           kind: 'relay',
           text: `${who} captured ${r.worth > 1 ? 'Centre Relay (2×)' : `Relay #${idx}`}`,
         });
-        this.audio.playRelayChime();
       }
       this.prevRelayOwners[idx] = r.owner;
     });
