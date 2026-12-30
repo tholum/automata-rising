@@ -390,6 +390,10 @@ class Integration(unittest.TestCase):
         time.sleep(2)
         self.call(path + "/logs", a, status=409)
         self.call(path + "/replay", status=404)
+        # players learn the ending at once, everybody else after the delay
+        over = self.call(path + "/view?level=board&after=999999", a)
+        self.assertTrue(over["over"])
+        self.assertIn("winner", over["result"])
         self.assertIsNone(self.call(path)["result"])
         self.assertEqual(self.call("me", a)["played"], 0)
         watcher.settimeout(130)

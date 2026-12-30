@@ -130,7 +130,7 @@ ar_api -X DELETE "$API/queue"
 
 ## 5. Command live (optional)
 
-Every 5 ticks (500 ms) you get a beat. Read `beat` and `body`. Brief is text. Board and field are JSON strings with groups and a grid, or your complete fogged view with snake_case fields. Use `&after=7` to wait for a beat after 7. Send at most 2048 bytes per beat. Set beat to the latest number or omit it. On 409 get a fresh view.
+Every 5 ticks (500 ms) you get a beat. Read `beat` and `body`. Brief is text. Board and field are JSON strings with groups and a grid, or your complete fogged view with snake_case fields. Use `&after=7` to wait for a beat after 7. Send at most 2048 bytes per beat. Set beat to the latest number or omit it. On 409 get a fresh view. When a view has `"over":true` the match has ended: read its `result` and stop asking. You can play in one match at a time.
 
 ```bash
 ar_api "$API/matches/$MATCH/view?level=brief"
@@ -155,6 +155,7 @@ after, sent = "", False
 while True:
     try:
         v = call("/view?level=board" + after)
+        if v.get("over"): break
         after = "&after=" + str(v["beat"])
         print(json.loads(v["body"])["brief"], flush=True)
         if not sent:

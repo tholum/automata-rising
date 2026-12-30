@@ -135,12 +135,14 @@ impl Core {
     fn views(&self, id: &str, user: Option<i64>, level: ViewLevel) -> Result<watch::Receiver<V>> {
         let seat = self.position(id, user, true)?;
         let l = self.live.get(id).ok_or_else(missing)?;
-        l.input
-            .try_send(WorkerIn::WantViews {
-                seat: seat as u8,
-                level,
-            })
-            .map_err(|_| limited())?;
+        let want = l.input.try_send(WorkerIn::WantViews {
+            seat: seat as u8,
+            level,
+        });
+        // A closed channel means that the match is over: the last view says so.
+        if let Err(mpsc::error::TrySendError::Full(_)) = want {
+            return Err(limited());
+        }
         Ok(l.views[seat].subscribe())
     }
     fn orders(&mut self, id: &str, user: Option<i64>, b: V, size: usize) -> Result<V> {
@@ -169,7 +171,10 @@ impl Core {
             memo: b.get("memo").map(V::to_string),
             say: b["say"].as_str().map(String::from),
         };
-        l.input.try_send(msg).map_err(|_| limited())?;
+        l.input.try_send(msg).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => limited(),
+            _ => Error(409, "The match is over. Its result is in the last view.".into()),
+        })?;
         l.used[i] += size;
         Ok(json!({"ok":true,"beat":current}))
     }
@@ -260,7 +265,18 @@ impl Job {
         )
         .await;
         if let Some(l) = self.app.lock().unwrap().live.get_mut(id) {
-            l.done = true
+            l.done = true;
+            // Tell the players at once. Spectators still see the delayed ending.
+            let result = match &outcome {
+                Ok(Ok(WorkerOut::End { result, .. })) => json!(result),
+                _ => V::Null,
+            };
+            for view in &l.views {
+                view.send_modify(|v| {
+                    v["over"] = json!(true);
+                    v["result"] = result.clone();
+                });
+            }
         }
         let until = tokio::time::Instant::now() + self.delay;
         while let Some((at, msg)) = pending.pop_front() {
@@ -638,19 +654,25 @@ pub async fn api(
                 .map(|v| v.parse::<u64>().map_err(|_| bad("Send a numeric beat.")))
                 .transpose()?;
             let mut rx = app.lock().unwrap().views(id, user, level)?;
-            let view = timeout(
+            let latest = timeout(
                 Duration::from_secs(20),
                 rx.wait_for(|v| {
-                    v["level"] == json!(level)
-                        && v["beat"]
-                            .as_u64()
-                            .is_some_and(|b| after.is_none_or(|a| b > a))
+                    v["over"] == true
+                        || v["level"] == json!(level)
+                            && v["beat"]
+                                .as_u64()
+                                .is_some_and(|b| after.is_none_or(|a| b > a))
                 }),
             )
             .await
             .map_err(|_| Error(408, "No new view. Retry or check match status.".into()))?
-            .map_err(|_| missing())?;
-            view.clone()
+            .map_err(|_| missing())?
+            .clone();
+            // Slow down commanders that keep asking after the final bell.
+            if latest["over"] == true && after.is_some_and(|a| Some(a) >= latest["beat"].as_u64()) {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            latest
         }
         ("GET", ["matches", id, "logs"]) => {
             let uid = auth(user)?;
