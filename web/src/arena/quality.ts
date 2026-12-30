@@ -14,9 +14,13 @@ export function savedQuality(): QualitySetting {
 }
 export function saveQuality(q: QualitySetting): void { try { localStorage.setItem(KEY, String(q)); } catch { /* fine */ } }
 
-export function guessQuality(gl: WebGL2RenderingContext | WebGLRenderingContext): QualityLevel {
-  const ext = gl.getExtension('WEBGL_debug_renderer_info'), name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).toLowerCase();
-  if (/swiftshader|llvmpipe|software|basic render/.test(name)) return 0;
+type GL = WebGL2RenderingContext | WebGLRenderingContext;
+const chip = (gl: GL): string => { const ext = gl.getExtension('WEBGL_debug_renderer_info'); return String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).toLowerCase(); };
+export const isSoftware = (gl: GL): boolean => /swiftshader|llvmpipe|softpipe|software|basic render/.test(chip(gl));
+
+export function guessQuality(gl: GL): QualityLevel {
+  const name = chip(gl);
+  if (isSoftware(gl)) return 0;
   if (matchMedia('(pointer: coarse)').matches) return /apple/.test(name) ? 1 : 0;
   if (/nvidia|geforce|rtx|radeon (rx|pro)|arc|apple m/.test(name)) return 2;
   return 1;

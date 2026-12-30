@@ -66,6 +66,12 @@ export class ArenaView {
 
   private viewport!: HTMLElement;
   private renderer: ArenaRenderer | null = null;
+  private loadEl!: HTMLElement;
+  private loadBar!: HTMLElement;
+  private loadText!: HTMLElement;
+  /** 0 = shaders not ready, 1 = being compiled, 2 = drawing */
+  private warm: 0 | 1 | 2 = 2;
+  private slowFrames = 0;
   private demoOpened = false;
   private renderer3d: import('./renderer3d').Renderer3D | null = null;
   private want3D = true;
@@ -150,6 +156,11 @@ export class ArenaView {
   private buildDom(): void {
     this.viewport = el('div', { class: 'arena-viewport', tabindex: '0', 'aria-label': 'Battlefield canvas' });
     this.root.appendChild(this.viewport);
+
+    this.loadBar = el('span', { class: 'arena-loading-fill' });
+    this.loadText = el('span', { class: 'arena-loading-text' }, 'Preparing the arena…');
+    this.loadEl = el('div', { class: 'arena-loading', role: 'status' }, el('div', { class: 'arena-loading-box' }, this.loadText, el('span', { class: 'arena-loading-bar' }, this.loadBar)));
+    this.root.appendChild(this.loadEl);
 
     // Top HUD bar
     this.modeBadgeEl = el('span', { class: 'badge badge-demo' }, 'DEMO');
@@ -431,6 +442,7 @@ export class ArenaView {
         if (mod.isWebGLAvailable()) {
           this.renderer = this.renderer3d = new mod.Renderer3D(this.viewport);
           this.want3D = true;
+          this.warm = 0;
           this.renderModeBtnEl.textContent = '3D';
         }
       } catch (err) {
@@ -440,6 +452,7 @@ export class ArenaView {
 
     if (!this.renderer) {
       this.renderer = new Renderer2D(this.viewport);
+      this.warm = 2;
       this.want3D = false;
       this.renderModeBtnEl.textContent = '2D';
     }
@@ -450,6 +463,35 @@ export class ArenaView {
       this.renderer.setMap(this.sim.mapInfo(), this.header.names);
       if (this.currState) this.renderer.pushState(this.currState);
     }
+  }
+
+  private loading(done: number, text?: string): void {
+    this.loadBar.style.width = `${Math.round(done * 100)}%`;
+    if (text) this.loadText.textContent = text;
+    this.loadEl.classList.toggle('arena-loading-done', done >= 1);
+  }
+
+  /** Compiles the 3D shaders behind the loading picture. If that takes too long the 2D view takes over. */
+  private warmUp(): void {
+    const r = this.renderer3d;
+    if (!r) return;
+    this.warm = 1;
+    this.loading(0.7, 'Lighting the furnaces…');
+    let settled = false;
+    const end = (ok: boolean): void => {
+      if (settled || this.disposed || this.renderer3d !== r) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (ok) this.warm = 2;
+      else this.use2D();
+    };
+    const timer = window.setTimeout(() => end(false), 15000);
+    r.warmUp().then(() => end(true), () => end(false));
+  }
+
+  private use2D(): void {
+    this.slowFrames = 0;
+    void this.initRenderer(false).then(() => toast('3D is too slow on this device, showing the 2D view.', 'info', 3500));
   }
 
   private async toggleRendererKind(): Promise<void> {
@@ -474,7 +516,9 @@ export class ArenaView {
     clear(this.tickerEl);
 
     if (!this.renderer) {
-      await this.initRenderer(true);
+      this.loading(0.15, 'Preparing the arena…');
+      await this.initRenderer(new URLSearchParams(window.location.search).get('render') !== '2d');
+      this.loading(0.4, 'Winding up the automata…');
     }
     if (this.disposed) return;
 
@@ -1058,8 +1102,18 @@ export class ArenaView {
     const camSnap = this.camera.update(dtSec);
     // the picture runs at the speed of the match: slow in slow motion, still when paused
     const visual = this.playing ? dtSec * slowMult * Math.min(2, Math.max(0.5, effSpeed)) : 0;
-    this.renderer?.render(alpha, visual, camSnap);
-    this.renderer3d?.measure(now - prevRaf);
+    if (this.warm === 0 && this.currState) this.warmUp();
+    if (this.warm === 2 && this.currState) {
+      this.renderer?.render(alpha, visual, camSnap);
+      if (!this.loadEl.classList.contains('arena-loading-done')) this.loading(1);
+      if (this.renderer3d) {
+        const ms = now - prevRaf;
+        this.renderer3d.measure(ms);
+        // several frames in a row that take most of a second: this machine cannot do it
+        if (document.hidden || ms < 600 || ms > 8000) this.slowFrames = 0;
+        else if (++this.slowFrames >= 6) this.use2D();
+      }
+    }
     this.minimap?.draw(this.currState, camSnap);
 
     this.rafId = requestAnimationFrame((t) => this.loop(t));

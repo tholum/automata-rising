@@ -116,7 +116,7 @@ export class Effects {
 
   constructor(scene: THREE.Object3D, lights: number, private calm: boolean) {
     this.smoke = new Particles(scene, 2600, false, this.tex); this.fire = new Particles(scene, 3000, true, this.tex); this.marks = new Marks(scene, 1100, this.uTime); this.bars = new Bars(scene, 640);
-    this.chunks = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.6, roughness: 0.55 }), CHUNKS); this.chunks.frustumCulled = false; this.chunks.castShadow = true; this.chunks.count = 0; this.chunks.setColorAt(0, this.hot); scene.add(this.chunks);
+    this.chunks = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0, roughness: 0.7 }), CHUNKS); this.chunks.frustumCulled = false; this.chunks.castShadow = true; this.chunks.count = 0; this.chunks.setColorAt(0, this.hot); scene.add(this.chunks);
     const pg = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2); pg.setAttribute('dT', new THREE.InstancedBufferAttribute(this.dT, 1));
     this.dec = new THREE.InstancedMesh(pg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, uniforms: { uTime: this.uTime }, vertexShader: 'attribute float dT; varying vec2 vU,vP; varying float vT; uniform float uTime; void main(){ vU=position.xz; vT=uTime-dT; vec4 w=instanceMatrix*vec4(position,1.); vP=w.xz; gl_Position=projectionMatrix*viewMatrix*w; }', fragmentShader: 'varying vec2 vU,vP; varying float vT; float h(vec2 p){ uvec2 q=uvec2(ivec2(p)+4096)*uvec2(1597334673u,3812015801u); uint n=(q.x^q.y)*1597334673u; n^=n>>15; return float(n>>8)/16777216.; } float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);} void main(){ float r=length(vU)+(n(vU*4.+vP)-.5)*.5; float a=(1.-smoothstep(.15,.95,r))*.85*(1.-smoothstep(40.,60.,vT)); float e=(1.-smoothstep(.05,.5,r))*exp(-vT*.8); if(a<.01) discard; gl_FragColor=vec4(vec3(.012,.01,.009)+vec3(4.,1.1,.15)*e*n(vU*9.),a); }' }), SCORCH);
     this.dec.frustumCulled = false; this.dec.renderOrder = 2; scene.add(this.dec); this.wipe();
@@ -168,7 +168,7 @@ export class Effects {
   private waves: Array<{ x: number; z: number; r: number; t: number; d: number; k: number; c: number[] }> = [];
   /** a shock ring running over the ground */
   wave(x: number, z: number, r: number, d: number, k: number, c = [1, 0.55, 0.22]): void { this.waves.push({ x, z, r, t: 0, d, k, c }); }
-  debris(x: number, y: number, z: number, n: number, s: number, hot = false): void { for (let i = this.n(n); i--;) { if (this.ch.length >= CHUNKS) this.ch.shift(); this.ch.push({ x: x + rnd(0.4 * s), y: y + Math.random() * s, z: z + rnd(0.4 * s), vx: rnd(3.6) * s ** 0.6, vy: 3 + Math.random() * 5 * s ** 0.3, vz: rnd(3.6) * s ** 0.6, rx: 0, ry: rnd(3), rz: 0, w: rnd(12), s: (0.08 + Math.random() * 0.18) * Math.min(2.6, s), t: 0, hot: hot && Math.random() < 0.5 }); } }
+  debris(x: number, y: number, z: number, n: number, s: number, hot = false): void { for (let i = this.n(n); i--;) { if (this.ch.length >= CHUNKS) this.ch.shift(); this.ch.push({ x: x + rnd(0.4 * s), y: y + Math.random() * s, z: z + rnd(0.4 * s), vx: rnd(3.6) * s ** 0.6, vy: 3 + Math.random() * 5 * s ** 0.3, vz: rnd(3.6) * s ** 0.6, rx: 0, ry: rnd(3), rz: 0, w: rnd(12), s: (0.08 + Math.random() * 0.18) * Math.min(2.6, s), t: 0, hot: hot && Math.random() < 0.28 }); } }
 
   /** the boiler under a Citadel goes: a run of blasts, a white core, a pillar of fire, two shock rings and burning rain */
   citadel(x: number, z: number, c: ArrayLike<number>): void {
@@ -195,7 +195,7 @@ export class Effects {
     for (const c of this.ch) {
       c.t += dt; if (c.t > 6) continue; if (c.t < 5 || c.s > 0) { c.vy -= 14 * dt; c.x += c.vx * dt; c.y += c.vy * dt; c.z += c.vz * dt; if (c.y < c.s * 0.5) { c.y = c.s * 0.5; c.vy *= -0.32; c.vx *= 0.55; c.vz *= 0.55; c.w *= 0.5; } c.rx += c.w * dt; c.rz += c.w * 0.7 * dt; }
       this.o.position.set(c.x, c.y - Math.max(0, c.t - 4.6) * 0.4, c.z); this.o.rotation.set(c.rx, c.ry, c.rz); this.o.scale.set(c.s, c.s * 0.45, c.s * 0.8); this.o.updateMatrix(); this.chunks.setMatrixAt(n, this.o.matrix);
-      const h = c.hot ? Math.max(0, 1 - c.t / 3) : 0; this.chunks.setColorAt(n, this.hot.setRGB(0.09 + h * 7, 0.075 + h * 1.6, 0.07 + h * 0.15)); n++;
+      const h = c.hot ? Math.max(0, 1 - c.t / 3) : 0; this.chunks.setColorAt(n, this.hot.setRGB(0.09 + h * 4.2, 0.075 + h * 0.85, 0.07 + h * 0.08)); n++;
       if (c.hot && c.t < 1.6 && Math.random() < dt * 14 * this.scale) this.puff(c.x, c.y, c.z, 0.2, 0.12, 0.9, 0.5, 0.45);
     }
     this.ch = this.ch.filter((c) => c.t <= 6); this.chunks.count = n; this.chunks.instanceMatrix.needsUpdate = true; this.chunks.instanceColor!.needsUpdate = true;

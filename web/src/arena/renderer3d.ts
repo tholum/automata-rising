@@ -10,7 +10,7 @@ import type { CameraSnapshot } from './camera';
 import { Effects } from './fx';
 import { ModelBank, SHARED, type Model } from './models';
 import { Post } from './post';
-import { Governor, guessQuality, savedQuality, type QualityLevel, type QualitySetting } from './quality';
+import { Governor, guessQuality, isSoftware, savedQuality, type QualityLevel, type QualitySetting } from './quality';
 import type { ArenaRenderer } from './renderer2d';
 import { Terrain, noiseTexture, type Look } from './terrain';
 
@@ -24,8 +24,8 @@ interface Ghost { model: string; owner: number; x: number; y: number; z: number;
 
 const R_BUILD: Record<BuildingKind, number> = { citadel: 2.5, boiler: 1.4, pump: 1.4, barracks: 2.0, works: 2.1, skydock: 2.0, tower: 1.0 };
 const RING: Record<UnitKind, number> = { tinker: 0.72, rifleman: 0.78, furnace: 0.95, tank: 1.5, walker: 1.3, gyro: 1.15 };
-const TALL: Record<UnitKind, number> = { tinker: 2.1, rifleman: 2.35, furnace: 2.75, tank: 2.4, walker: 3.8, gyro: 1.5 };
-const MUZZLE: Record<string, number> = { tinker: 0.9, rifleman: 1.35, furnace: 1.4, tank: 1.45, walker: 2.45, gyro: 3.8, tower: 2.35, citadel: 5.2 };
+const TALL: Record<UnitKind, number> = { tinker: 2.25, rifleman: 2.6, furnace: 3.0, tank: 2.4, walker: 3.8, gyro: 1.5 };
+const MUZZLE: Record<string, number> = { tinker: 0.9, rifleman: 1.5, furnace: 1.55, tank: 1.45, walker: 2.45, gyro: 3.8, tower: 2.35, citadel: 5.2 };
 const STAND = 0.13;
 const TAU = Math.PI * 2;
 const lerpA = (a: number, b: number, k: number): number => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return a + d * k; };
@@ -80,7 +80,8 @@ export class Renderer3D implements ArenaRenderer {
   get quality(): { setting: QualitySetting; level: QualityLevel; scale: number } { return { setting: this.setting, level: this.gov.level, scale: this.gov.scale }; }
   setQuality(q: QualitySetting): void { this.setting = q; if (q !== 'auto') this.gov.level = q; this.gov.setAuto(q === 'auto'); this.applyQuality(); }
   private applyQuality(): void {
-    const q = this.gov.level, sh = [0, 1024, 2048][q], on = q > 0;
+    // Shadows on or off means new shaders and a hitch, so an automatic step down in the middle of a match keeps the small shadow map.
+    const q = this.gov.level, sh = [1024, 1024, 2048][q], on = q > 0 || (this.setting === 'auto' && this.r.shadowMap.enabled);
     if (this.r.shadowMap.enabled !== on) { this.r.shadowMap.enabled = on; this.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && !Array.isArray(m)) m.needsUpdate = true; }); }
     this.sun.castShadow = on; if (on && this.sun.shadow.mapSize.x !== sh) { this.sun.shadow.mapSize.set(sh, sh); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
     this.fx.scale = [0.45, 0.75, 1][q] * (this.calm ? 0.6 : 1); this.resize(this.w, this.h);
@@ -113,6 +114,9 @@ export class Renderer3D implements ArenaRenderer {
     t.vents.forEach((p, i) => { this.m.makeTranslation(p.x, 0.04, p.z); this.vents.setMatrixAt(i, this.m); }); this.vents.count = Math.min(40, t.vents.length); this.vents.instanceMatrix.needsUpdate = true;
     this.gov.rest(90);
   }
+
+  /** compiles the shaders without freezing the page; the first picture can be drawn when it resolves */
+  async warmUp(): Promise<void> { await this.r.compileAsync(this.scene, this.camera); }
 
   // ---------- simulation -> memory
 
@@ -305,7 +309,7 @@ export class Renderer3D implements ArenaRenderer {
       else {
         const cit = g.mode === 'citadel', H = m.dim[1] * m.scale, r = R_BUILD[g.model as BuildingKind], wait = cit ? 0.98 : 0.05, k = Math.min(1, Math.max(0, g.t - wait) / (cit ? 0.5 : 1.1));
         this.prop('plinth', g.x, -end * 0.1, g.z, 0, r * 1.24, 1, r * 1.24, k > 0.5 ? DEAD : c);
-        if (k < 1) { const shakeK = cit && g.t < wait ? g.t / wait : 0; this.put(m, Math.min(1, m.lods.length - 1), g.x + Math.sin(g.t * 60) * 0.08 * shakeK, STAND - H * 0.75 * k * k, g.z + Math.cos(g.t * 71) * 0.08 * shakeK, 0, k * 0.12, k * 0.2 * (g.roll || 1), 1 + shakeK * 0.03, c, cit && g.t < wait ? shakeK * shakeK * 1.6 : -k * 0.8, 0, 0, 1, 0); }
+        if (k < 1) { const shakeK = cit && g.t < wait ? g.t / wait : 0; this.put(m, Math.min(1, m.lods.length - 1), g.x + Math.sin(g.t * 60) * 0.08 * shakeK, STAND - H * 0.75 * k * k, g.z + Math.cos(g.t * 71) * 0.08 * shakeK, 0, k * 0.12, k * 0.2 * (g.roll || 1), 1 + shakeK * 0.03, c, cit && g.t < wait ? shakeK * shakeK * 0.7 : -k * 0.8, 0, 0, 1, 0); }
         else { const n = cit ? 7 : 2 + Math.round(r); for (let i = 0; i < n; i++) { const a = i * 2.4 + g.x, d = r * (0.25 + 0.6 * ((i * 0.37) % 1)), s = r * (0.34 + 0.3 * ((i * 0.61) % 1)); this.prop(i % 3 ? 'hulk' : 'slagrock', g.x + Math.cos(a) * d, STAND - end * 0.4, g.z + Math.sin(a) * d, a * 3, s * 1.3, s * (i % 3 ? 1.2 : 0.7), s * 1.1, NONE, 0, 0, Math.sin(a * 5) * 0.3, Math.cos(a * 3) * 0.3); }
           g.puff += dt * (cit ? 9 : 4) * fx.scale * (g.t < 14 ? 1 : 0.3); if (g.puff > 1) { g.puff = 0; const a = Math.random() * TAU, d = Math.random() * r * 0.8; fx.puff(g.x + Math.cos(a) * d, 0.8, g.z + Math.sin(a) * d, cit ? 0.95 : 0.55, 0.06, cit ? 5 : 3.2, 2, 0.62); if (g.t < 12) for (let i = 0; i < 2; i++) fx.fire.emit({ x: g.x + Math.cos(a) * d, y: 0.5, z: g.z + Math.sin(a) * d, vy: 2.2, s0: cit ? 0.9 : 0.55, s1: 0.2, life: 0.9, r: 3, g: 1, b: 0.18, r1: 1, g1: 0.1, b1: 0, k: 7 }); } }
       }
@@ -358,6 +362,11 @@ function nameplate(text: string, color: string): THREE.Sprite {
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false, fog: false })); s.renderOrder = 21; return s;
 }
 
+/** WebGL2 on a real graphics chip. A processor drawing 3D by itself is far too slow, so those get the 2D view (?render=3d insists). */
 export function isWebGLAvailable(): boolean {
-  try { const c = document.createElement('canvas'), g = c.getContext('webgl2'); g?.getExtension('WEBGL_lose_context')?.loseContext(); return Boolean(g); } catch { return false; }
+  try {
+    const g = document.createElement('canvas').getContext('webgl2'); if (!g) return false;
+    const soft = isSoftware(g); g.getExtension('WEBGL_lose_context')?.loseContext();
+    return !soft || new URLSearchParams(location.search).get('render') === '3d';
+  } catch { return false; }
 }

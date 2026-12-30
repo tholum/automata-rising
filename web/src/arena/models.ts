@@ -21,21 +21,23 @@ export interface ModelCfg {
   lift?: number;
   glow?: number;
   smoke?: number;
+  /** where the team colour goes: 1 = people (cape, chest), 2 = machines (upper plates), 3 = buildings (roofs) */
+  trim?: 1 | 2 | 3;
 }
 const Q = Math.PI / 2;
 // Units are drawn larger than their collision circle on purpose: they have to read from the default camera.
 export const CFG: Record<string, ModelCfg> = {
-  tinker: { size: 1.95, by: 'h', yaw: 0 }, rifleman: { size: 2.15, by: 'h', yaw: 0 }, furnace: { size: 2.55, by: 'h', yaw: 0 },
-  tank: { size: 3.5, by: 'l', yaw: Q, pivot: [0.02, 0], smoke: 1 }, walker: { size: 3.5, by: 'h', yaw: 0, biped: true, smoke: 1 }, gyro: { size: 3.6, by: 'l', yaw: Q, pivot: [-0.175, 0], lift: 4.2 },
-  citadel: { size: 7.4, by: 'l', yaw: 0, smoke: 3, glow: 2.4 }, boiler: { size: 3.7, by: 'l', yaw: 0, smoke: 2, glow: 2.2 }, pump: { size: 3.7, by: 'l', yaw: 0, smoke: 1, glow: 2.2 }, barracks: { size: 5.2, by: 'l', yaw: 0, smoke: 2, glow: 2.2 }, works: { size: 5.2, by: 'l', yaw: 0, smoke: 3, glow: 2.2 }, skydock: { size: 6.2, by: 'h', yaw: 0, glow: 2.4 },
-  tower: { size: 2.5, by: 'l', yaw: 0 }, gun: { size: 2.3, by: 'l', yaw: Q },
+  tinker: { size: 2.1, by: 'h', trim: 1, yaw: 0 }, rifleman: { size: 2.4, by: 'h', trim: 1, yaw: 0 }, furnace: { size: 2.8, by: 'h', trim: 1, yaw: 0 },
+  tank: { size: 3.5, by: 'l', trim: 2, yaw: Q, pivot: [0.02, 0], smoke: 1 }, walker: { size: 3.5, by: 'h', trim: 2, yaw: 0, biped: true, smoke: 1 }, gyro: { size: 3.6, by: 'l', trim: 2, yaw: Q, pivot: [-0.175, 0], lift: 4.2 },
+  citadel: { size: 7.4, by: 'l', trim: 3, yaw: 0, smoke: 3, glow: 2.4 }, boiler: { size: 3.7, by: 'l', trim: 3, yaw: 0, smoke: 2, glow: 2.2 }, pump: { size: 3.7, by: 'l', trim: 3, yaw: 0, smoke: 1, glow: 2.2 }, barracks: { size: 5.2, by: 'l', trim: 3, yaw: 0, smoke: 2, glow: 2.2 }, works: { size: 5.2, by: 'l', trim: 3, yaw: 0, smoke: 3, glow: 2.2 }, skydock: { size: 6.2, by: 'h', trim: 3, yaw: 0, glow: 2.4 },
+  tower: { size: 2.5, by: 'l', trim: 3, yaw: 0 }, gun: { size: 2.3, by: 'l', trim: 2, yaw: Q },
   ore: { size: 2.3, by: 'l', yaw: 0 }, wreck: { size: 8, by: 'l', yaw: 0 },
 };
 /** in the order they are fetched */
 const ORDER = ['citadel', 'tinker', 'ore', 'rifleman', 'barracks', 'boiler', 'furnace', 'tank', 'pump', 'walker', 'gyro', 'tower', 'gun', 'works', 'skydock', 'wreck'];
 
 const VERT = /* glsl */ `
-attribute vec4 aCol; attribute vec4 aAni; varying vec4 vCol; varying float vProg; varying float vLy; varying vec3 vOP; uniform float uTime;
+attribute vec4 aCol; attribute vec4 aAni; varying vec4 vCol; varying float vProg; varying float vLy; varying vec3 vOP; varying float vUp; uniform vec3 uDim; uniform float uTime;
 #ifdef BONES
 attribute vec4 _joints; attribute vec4 _weights; uniform highp sampler2D boneT;
 mat4 bRow(float b, int f){ int x = int(b*BSCALE+.5)*3; vec4 a=texelFetch(boneT,ivec2(x,f),0), c=texelFetch(boneT,ivec2(x+1,f),0), d=texelFetch(boneT,ivec2(x+2,f),0); return mat4(a.x,c.x,d.x,0., a.y,c.y,d.y,0., a.z,c.z,d.z,0., a.w,c.w,d.w,1.); }
@@ -68,7 +70,7 @@ mat4 deform(vec3 p){ mat4 m = mat4(1.);
  if (_part > .5) { float k = clamp(p.x-.05,0.,1.); m[3].z = sin(p.x*5.-uTime*6.+aAni.x)*.14*k; m[3].y = sin(p.x*3.-uTime*4.+aAni.x)*.05*k; }
 #endif
  return m; }`;
-const VBODY = '#include <begin_vertex>\nvCol = aCol; vProg = aAni.z; vOP = position; transformed = (deform(position)*vec4(transformed,1.)).xyz; vLy = transformed.y;';
+const VBODY = '#include <begin_vertex>\nvCol = aCol; vProg = aAni.z; vOP = position; vUp = normal.y; transformed = (deform(position)*vec4(transformed,1.)).xyz; vLy = transformed.y;';
 
 export const SHARED = { uTime: { value: 0 }, uRim: { value: new THREE.Color(0.45, 0.42, 0.4) } };
 
@@ -84,25 +86,36 @@ function material(map: THREE.Texture, orm: THREE.Texture, nor: THREE.Texture | n
     vert(s);
     s.vertexShader = s.vertexShader.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = mat3(deform(position))*objectNormal;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec4 vCol; varying float vProg; varying float vLy; varying vec3 vOP; uniform float uTime; uniform float uGlow; uniform vec3 uRim;')
+      .replace('#include <common>', '#include <common>\nvarying vec4 vCol; varying float vProg; varying float vLy; varying vec3 vOP; varying float vUp; uniform vec3 uDim; uniform float uTime; uniform float uGlow; uniform vec3 uRim;')
       .replace('#include <map_fragment>', /* glsl */ `
-float edge = vProg*1.04 - vLy + (fract(sin(dot(floor(vOP*40.),vec3(12.9,78.2,37.7)))*43758.5)-.5)*.035; if (edge < 0.) discard;
-vec4 tx = texture2D(map, vMapUv); float team = clamp((tx.a-.2157)/.7843, 0., 1.);
-diffuseColor.rgb = mix(tx.rgb, vCol.rgb*(tx.rgb*1.15+.04), team);
+float edge = vProg > .999 ? 9. : vProg*1.04 - vLy + (fract(sin(dot(floor(vOP*40.),vec3(12.9,78.2,37.7)))*43758.5)-.5)*.035; if (edge < 0.) discard;
+vec4 tx = texture2D(map, vMapUv); float team = smoothstep(.04, .6, (tx.a-.2157)/.7843); vec3 dye = pow(vCol.rgb, vec3(1.16));
+vec3 bare = vec3(.36,.30,.235);
+#if TRIM == 1
+ { vec3 h = vOP/uDim; float cape = smoothstep(.00,-.06,h.z), chest = smoothstep(.60,.66,h.y)*(1.-smoothstep(.80,.84,h.y))*(1.-smoothstep(.16,.24,abs(h.x))); team *= .10+.90*clamp(cape*smoothstep(.10,.2,h.y)+chest,0.,1.); bare = vec3(.30,.235,.175); }
+#elif TRIM == 2
+ { float y = vOP.y/uDim.y; float band = smoothstep(.30,.42,y); float seam = step(.5,fract(y*3.1+vOP.x/uDim.x*1.7)); team *= band*mix(.7,1.,seam); bare = mix(vec3(.25,.24,.235),vec3(.52,.36,.16),.35); }
+#elif TRIM == 3
+ { float up = smoothstep(.15,.45,vUp); float y = vOP.y/uDim.y; team *= mix(.12,1.,up)*smoothstep(.10,.20,y); bare = mix(vec3(.34,.30,.27),vec3(.40,.27,.20),step(.5,fract(y*5.))*.4); }
+#endif
+#if TRIM > 0
+ { float lum = dot(tx.rgb,vec3(.333)), n = fract(sin(dot(floor(vOP*26./max(uDim.y,.3)),vec3(12.9,78.2,37.7)))*43758.5); float wear = TRIM == 1 ? 0. : smoothstep(.55,.22,lum+n*.10); float mask0 = smoothstep(.04,.6,(tx.a-.2157)/.7843); tx.rgb = mix(tx.rgb, tx.rgb*bare*1.25, mask0*(1.-team)); team *= 1.-wear*(TRIM == 2 ? .35 : .75); }
+#endif
+diffuseColor.rgb = mix(tx.rgb, dye*(tx.rgb*mix(vec3(.8),tx.rgb,.5)*1.3+.09), team);
 float burn = vCol.w < 0. ? -vCol.w : 0.; diffuseColor.rgb *= 1.-burn*.86;`)
       .replace('#include <emissivemap_fragment>', /* glsl */ `
 float gl = texture2D(metalnessMap, vMetalnessMapUv).r;
 totalEmissiveRadiance += diffuseColor.rgb*gl*uGlow*(1.-burn);
 if (vProg < 1.) totalEmissiveRadiance += vec3(3.4,1.3,.25)*(1.-smoothstep(0.,.07,edge));
 totalEmissiveRadiance += vec3(1.,.7,.45)*max(0.,vCol.w);
-{ float rim = pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.4)*smoothstep(-.35,.7,(vec4(normal,0.)*viewMatrix).y); totalEmissiveRadiance += (uRim*.55 + max(vCol.rgb,vec3(0.))*.75)*rim*(1.-burn)*RIMK; }`);
+{ float rim = pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.4)*smoothstep(-.35,.7,(vec4(normal,0.)*viewMatrix).y); totalEmissiveRadiance += (uRim*.55 + max(vCol.rgb,vec3(0.))*.45)*rim*(1.-burn)*RIMK; }`);
   };
   m.customProgramCacheKey = () => key;
   const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   d.defines = { ...d.defines, ...defs };
   d.onBeforeCompile = (s) => {
     vert(s);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vProg; varying float vLy;').replace('#include <map_fragment>', 'if (vLy > vProg*1.04) discard;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vProg; varying float vLy;').replace('#include <map_fragment>', 'if (vProg < .999 && vLy > vProg*1.04) discard;');
   };
   d.customProgramCacheKey = () => key + 'd';
   return { m, d };
@@ -166,11 +179,11 @@ export class ModelBank {
   constructor(private scene: THREE.Object3D) {
     for (const k of Object.keys(CFG)) {
       const geo = STAND_INS[k](), inf = GEN[k];
-      const { m, d } = material(this.pal.map, this.pal.orm, null, { RIMK: '1.' }, {}, 2);
+      const { m, d } = material(this.pal.map, this.pal.orm, null, { RIMK: '1.', TRIM: 0 }, {}, 2);
       this.models[k] = this.model(k, inf.dim, inf.tops, [new Pool(scene, geo, m, d, true)], false);
     }
     for (const [k, make] of Object.entries(PROPS)) {
-      const defs: Record<string, string> = { RIMK: k === 'relay' || k === 'plinth' ? '.6' : '.15' };
+      const defs: Record<string, string | number> = { TRIM: 0, RIMK: k === 'relay' || k === 'plinth' ? '.6' : '.15' };
       if (k === 'flag') defs.FLAG = ''; if (k === 'flag' || k === 'crane') defs.PART = '';
       const { m, d } = material(this.pal.map, this.pal.orm, null, defs, { pivot: { value: new THREE.Vector2() } }, k === 'relay' || k === 'hoop' ? 3 : 2.6);
       this.props[k] = new Pool(scene, make(), m, d, k !== 'nugget' && k !== 'shell');
@@ -194,7 +207,7 @@ export class ModelBank {
       if (this.gone) { tx.forEach((t) => t.dispose()); return; }
       tx.forEach((t) => { t.anisotropy = aniso; });
       this.loaded.push(...tx);
-      const un: Record<string, THREE.IUniform> = {}, defs: Record<string, string | number> = { RIMK: '1.' };
+      const un: Record<string, THREE.IUniform> = { uDim: { value: new THREE.Vector3(...inf.dim) } }, defs: Record<string, string | number> = { RIMK: '1.', TRIM: cfg.trim ?? 0 };
       if (anim) {
         const t = new THREE.DataTexture(anim, inf.bones! * 3, inf.frames!, THREE.RGBAFormat, THREE.HalfFloatType);
         t.needsUpdate = true; this.loaded.push(t); un.boneT = { value: t };

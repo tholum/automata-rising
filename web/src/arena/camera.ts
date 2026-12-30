@@ -100,6 +100,7 @@ export class CameraController {
       this.targetZoom = this.clampZoom(27);
       this.fighting = true;
       this.directorHoldUntil = performance.now() + 5200;
+      this.cut();
     }
   }
 
@@ -221,6 +222,7 @@ export class CameraController {
       this.targetY = this.clampCoord(best.y);
       this.targetZoom = this.clampZoom(Math.max(21, Math.min(33, 17 + best.spread * 2.1)));
       this.directorHoldUntil = now + (near ? 500 : 3600);
+      this.cut();
       return;
     }
     if (best && best.score > 2.5 && this.fighting) return;
@@ -239,12 +241,21 @@ export class CameraController {
       const m = Math.max(1, near.length);
       spots.push({ x: (h.x + near.reduce((s, b) => s + b.x, 0) / m) / 2, y: (h.y + near.reduce((s, b) => s + b.y, 0) / m) / 2, zoom: 31 });
     }
-    spots.push({ x: 0, y: 0, zoom: 36 });
+    if (state.units.some((u) => Math.hypot(u.x, u.y) < 12) || !spots.length) spots.push({ x: 0, y: 0, zoom: 32 });
     const s = spots[this.tour++ % spots.length];
     this.targetX = this.clampCoord(s.x);
     this.targetY = this.clampCoord(s.y);
     this.targetZoom = this.clampZoom(s.zoom);
     this.directorHoldUntil = now + 5500;
+    this.cut();
+  }
+
+  /** Far away? Then cut like a film does; gliding over half the map shows nothing. */
+  private cut(): void {
+    if (Math.hypot(this.targetX - this.x, this.targetY - this.y) < 26) return;
+    this.x = this.targetX;
+    this.y = this.targetY;
+    this.zoom = this.targetZoom * 1.22;
   }
 
   update(dtSec: number): CameraSnapshot {

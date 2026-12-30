@@ -15,7 +15,7 @@ const PAL: Array<[number, number, number, number, number]> = [
   [0x4a4644, 0, 0, 0.5, 0.75], [0xc8954a, 0, 0, 0.32, 0.95], [0xb0683c, 0, 0, 0.38, 0.9], [0xd8d8d8, 1, 0, 0.42, 0.35],
   [0xffa040, 0, 1, 0.6, 0], [0x6b4a30, 0, 0, 0.85, 0], [0x8b8780, 0, 0, 0.9, 0], [0x9aa0a6, 0, 0, 0.35, 0.9],
   [0x2a2523, 0, 0, 0.92, 0.1], [0xffffff, 1, 1, 0.5, 0], [0x7a4630, 0, 0, 0.8, 0.4], [0x4ff0dc, 0, 1, 0.4, 0],
-  [0xe8e8e8, 1, 0.06, 0.9, 0], [0x5f7048, 0, 0, 1, 0], [0x15120f, 0, 0, 0.9, 0.2], [0xffd9a0, 0, 0.8, 0.5, 0],
+  [0xe8e8e8, 1, 0.06, 0.9, 0], [0x4a5e2c, 0, 0, 1, 0], [0x15120f, 0, 0, 0.9, 0.2], [0xffd9a0, 0, 0.8, 0.5, 0],
 ];
 
 export interface PaletteTextures { map: THREE.DataTexture; orm: THREE.DataTexture }
@@ -182,6 +182,12 @@ export const PROPS: Record<string, () => THREE.BufferGeometry> = {
   post: () => build([{ g: box(0.34, 0.95, 0.34), m: 'stone', p: [0, 0.47, 0] }, { g: box(0.44, 0.12, 0.44), m: 'stone', p: [0, 1, 0] }]),
   rock: () => { const g = new THREE.IcosahedronGeometry(1, 1), P = g.getAttribute('position'); for (let i = 0; i < P.count; i++) { const k = 0.78 + 0.3 * Math.abs(Math.sin(P.getX(i) * 5.1 + P.getY(i) * 3.7 + P.getZ(i) * 4.3)); P.setXYZ(i, P.getX(i) * k, P.getY(i) * k, P.getZ(i) * k); } g.computeVertexNormals(); return build([{ g, m: 'stone' }]); },
   slagrock: () => { const g = new THREE.IcosahedronGeometry(1, 1), P = g.getAttribute('position'); for (let i = 0; i < P.count; i++) { const k = 0.7 + 0.42 * Math.abs(Math.sin(P.getX(i) * 6.1 + P.getY(i) * 2.7 + P.getZ(i) * 5.3)); P.setXYZ(i, P.getX(i) * k, P.getY(i) * k, P.getZ(i) * k); } g.computeVertexNormals(); return build([{ g, m: 'slag' }]); },
+  tuft: () => build(Array.from({ length: 7 }, (_, i): Part => { const a = i * 0.9, d = i ? 0.16 : 0; return { g: cone(0.05, 0.34 + (i % 3) * 0.1, 3), m: 'moss', p: [Math.cos(a) * d, 0.16, Math.sin(a) * d], r: [Math.sin(a) * d * 2.4, a, -Math.cos(a) * d * 2.4] }; })),
+  bush: () => build([{ g: new THREE.IcosahedronGeometry(0.55, 1), m: 'moss', p: [0, 0.32, 0], s: [1, 0.8, 1] }, { g: new THREE.IcosahedronGeometry(0.4, 1), m: 'moss', p: [0.45, 0.24, 0.15], s: [1, 0.8, 1] }, { g: new THREE.IcosahedronGeometry(0.34, 1), m: 'moss', p: [-0.3, 0.2, 0.4], s: [1, 0.8, 1] }]),
+  // a broken column of the old causeway
+  ruin: () => build([{ g: box(1.1, 0.24, 1.1), m: 'stone', p: [0, 0.12, 0] }, { g: cyl(0.36, 0.42, 1.7, 9), m: 'stone', p: [0, 1.05, 0] }, { g: cyl(0.5, 0.38, 0.2, 9), m: 'stone', p: [0, 0.34, 0] }, { g: cyl(0.2, 0.35, 0.3, 7), m: 'stone', p: [0.06, 2.0, 0.03], r: [0.25, 0, 0.3] }, { g: cyl(0.36, 0.36, 0.95, 9), m: 'stone', p: [1.15, 0.3, 0.35], r: [Math.PI / 2, 0, 0.7] }, { g: ring(0.41, 0.04, 14), m: 'brass', p: [0, 1.35, 0], r: [Math.PI / 2, 0, 0] }]),
+  crate: () => build([{ g: box(0.8, 0.7, 0.8), m: 'wood', p: [0, 0.35, 0] }, ...[-0.41, 0.41].flatMap((s): Part[] => [{ g: box(0.86, 0.08, 0.04), m: 'brass', p: [0, 0.62, s] }, { g: box(0.86, 0.08, 0.04), m: 'brass', p: [0, 0.08, s] }, { g: box(0.04, 0.08, 0.86), m: 'brass', p: [s, 0.62, 0] }, { g: box(0.04, 0.08, 0.86), m: 'brass', p: [s, 0.08, 0] }])]),
+  barrel: () => build([{ g: cyl(0.3, 0.3, 0.85, 10), m: 'copper', p: [0, 0.43, 0] }, { g: ring(0.31, 0.03, 12), m: 'iron', p: [0, 0.2, 0], r: [Math.PI / 2, 0, 0] }, { g: ring(0.31, 0.03, 12), m: 'iron', p: [0, 0.66, 0], r: [Math.PI / 2, 0, 0] }]),
   ingots: () => build([0, 1, 2, 3, 4].map((i): Part => ({ g: box(0.7, 0.18, 0.26), m: i === 4 ? 'glow' : i % 2 ? 'copper' : 'brass', p: [0, 0.09 + (i > 2 ? 0.18 : 0), i > 2 ? (i - 3.5) * 0.32 : (i - 1) * 0.32] }))),
   // a big smelter stack for the edge of the world, 1 tall
   stack: () => build([{ g: cyl(0.1, 0.16, 1, 12), m: 'rust', p: [0, 0.5, 0] }, { g: ring(0.115, 0.018, 14), m: 'iron', p: [0, 0.96, 0], r: [Math.PI / 2, 0, 0] }, { g: ring(0.14, 0.015, 14), m: 'brass', p: [0, 0.5, 0], r: [Math.PI / 2, 0, 0] }, { g: cyl(0.095, 0.095, 0.02, 12), m: 'glow', p: [0, 0.99, 0] }]),

@@ -5,13 +5,16 @@ import type { Look } from './terrain';
 
 const VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
 const DOWN = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float cut;
-vec3 s(vec2 o){ vec3 c = texture2D(t, vUv+o*px).rgb; c = max(vec3(0.), min(c, vec3(24.))); if (!(c.r+c.g+c.b >= 0.)) c = vec3(0.); return c; }
-void main(){ vec3 a = s(vec2(0.))*.5 + (s(vec2(-1.))+s(vec2(1.))+s(vec2(-1.,1.))+s(vec2(1.,-1.)))*.125; if (cut > 0.) { float l = max(a.r,max(a.g,a.b)); a *= max(0.,l-cut)/max(l,.001); a /= 1.+l*.06; } gl_FragColor = vec4(a,1.); }`;
+vec3 s(vec2 o){ vec3 c = texture2D(t, vUv+o*px).rgb; if (!(c.r+c.g+c.b >= 0. && c.r+c.g+c.b < 9e4)) return vec3(0.); return max(vec3(0.), min(c, vec3(9.))); }
+// single glittering pixels must not bloom into a blob, so bright samples count for less in the first step
+vec4 w(vec2 o){ vec3 c = s(o); float k = 1./(1.+max(c.r,max(c.g,c.b))); return vec4(c*k,k); }
+void main(){ vec3 a; if (cut > 0.) { vec4 q = w(vec2(0.))+w(vec2(-1.5))+w(vec2(1.5))+w(vec2(-1.5,1.5))+w(vec2(1.5,-1.5)); a = q.rgb/q.a; } else a = s(vec2(0.))*.5 + (s(vec2(-1.))+s(vec2(1.))+s(vec2(-1.,1.))+s(vec2(1.,-1.)))*.125; if (cut > 0.) { float l = max(a.r,max(a.g,a.b)); a *= max(0.,l-cut)/max(l,.001); a /= 1.+l*.06; } gl_FragColor = vec4(a,1.); }`;
 const UP = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform sampler2D t2; uniform vec2 px; uniform float k;
 void main(){ vec3 c = vec3(0.); for (int y=-1;y<2;y++) for (int x=-1;x<2;x++) { float w = float((2-abs(x))*(2-abs(y)))/16.; c += texture2D(t, vUv+vec2(x,y)*px).rgb*w; } gl_FragColor = vec4(texture2D(t2,vUv).rgb + c*k, 1.); }`;
 const OUT = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform sampler2D tB; uniform float bloom, exposure, sat, vig, fade, time; uniform vec3 lift, gain; uniform vec2 px; uniform float fxaa;
 vec3 aces(vec3 x){ x *= .72; return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }
-vec3 tex(vec2 u){ vec3 c = texture2D(t,u).rgb; if (!(c.r+c.g+c.b >= 0.)) c = vec3(0.); return min(c, vec3(64.)); }
+bool ok(vec3 c){ float s = c.r+c.g+c.b; return s >= 0. && s < 9e4; }
+vec3 tex(vec2 u){ vec3 c = texture2D(t,u).rgb; if (!ok(c)) { c = texture2D(t,u+vec2(2.,1.)*px).rgb; if (!ok(c)) c = texture2D(t,u-vec2(2.,3.)*px).rgb; if (!ok(c)) c = vec3(.05); } return min(c, vec3(16.)); }
 void main(){ vec3 c = tex(vUv);
  if (fxaa > .5) { vec3 L = vec3(.3,.6,.1); vec3 a = tex(vUv+vec2(-.5,-.5)*px), b = tex(vUv+vec2(.5,-.5)*px), d = tex(vUv+vec2(-.5,.5)*px), e = tex(vUv+vec2(.5,.5)*px); float la = dot(a,L)/(1.+dot(a,L)), lb = dot(b,L)/(1.+dot(b,L)), ld = dot(d,L)/(1.+dot(d,L)), le = dot(e,L)/(1.+dot(e,L)); vec2 g = vec2((ld+le)-(la+lb), (la+ld)-(lb+le)); float m = max(max(la,lb),max(ld,le))-min(min(la,lb),min(ld,le)); if (m > .035) { g = normalize(g+1e-5)*px*.75; c = (tex(vUv+g)+tex(vUv-g)+c)/3.; } }
  c += texture2D(tB,vUv).rgb*bloom; c = aces(c*exposure);

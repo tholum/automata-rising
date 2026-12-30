@@ -10,7 +10,7 @@ export interface Look {
   env: [number, number, number]; envI: number; rim: number; exposure: number; bloom: number; lift: [number, number, number]; gain: [number, number, number]; sat: number;
 }
 export const LOOKS: Record<MapKind, Look> = {
-  foundry: { sky: 0x1b0d08, fog: 0x3a1a0e, sun: 0xffd2a0, sunI: 3.0, sunDir: [-0.55, 1, 0.42], hemiSky: 0x9a8c94, hemiGround: 0x8a3a14, hemiI: 1.25, env: [0xffb070, 0x59525e, 0xc04a12], envI: 0.62, rim: 0xff9a5a, exposure: 1.0, bloom: 0.55, lift: [0.012, 0.004, 0], gain: [1.05, 0.99, 0.94], sat: 1.08 },
+  foundry: { sky: 0x1b0d08, fog: 0x3a1a0e, sun: 0xffe4c4, sunI: 3.3, sunDir: [-0.55, 1, 0.42], hemiSky: 0x9aa0b4, hemiGround: 0x5a3020, hemiI: 1.35, env: [0xffb070, 0x59525e, 0xc04a12], envI: 0.62, rim: 0xff9a5a, exposure: 1.06, bloom: 0.42, lift: [0.008, 0.004, 0.004], gain: [1.03, 1.0, 0.97], sat: 1.06 },
   gearworks: { sky: 0x17130c, fog: 0x4a3a22, sun: 0xffe6b8, sunI: 3.5, sunDir: [0.6, 1, 0.35], hemiSky: 0xb8c0c4, hemiGround: 0x7a5a30, hemiI: 1.3, env: [0xffe0a8, 0x7d8890, 0x8a6030], envI: 0.75, rim: 0xffe2b0, exposure: 0.98, bloom: 0.42, lift: [0.006, 0.006, 0.004], gain: [1.04, 1.0, 0.93], sat: 1.05 },
   causeway: { sky: 0x122029, fog: 0x4f7280, sun: 0xffe0c0, sunI: 2.9, sunDir: [-0.7, 0.9, -0.35], hemiSky: 0xa8d0e8, hemiGround: 0x4a5a58, hemiI: 1.5, env: [0xffc8a0, 0x7fb0c8, 0x35505a], envI: 0.7, rim: 0xa8dcf0, exposure: 1.0, bloom: 0.45, lift: [0, 0.006, 0.014], gain: [0.97, 1.0, 1.05], sat: 1.1 },
 };
@@ -50,7 +50,7 @@ const GROUND: Record<MapKind, string> = {
   float rw = 5.2, ri = floor(r/rw), rf = fract(r/rw)*rw, cnt = max(6.,floor((ri+.5)*rw*6.2832/6.4)), tf = (fract(th/6.2832*cnt+ri*.37))*((ri+.5)*rw*6.2832/cnt), tl = (ri+.5)*rw*6.2832/cnt;
   float ex = min(tf,tl-tf), ey = min(rf,rw-rf), e = min(ex,ey), id = hash1(vec2(ri, floor(th/6.2832*cnt+ri*.37)+9.));
   float worn = smoothstep(.35,.75,a.r*.55+b.r*.6), soot = smoothstep(.35,.72,a.a+(b.r-.5)*.5);
-  col = mix(vec3(.105,.088,.082), vec3(.19,.152,.13), id*.6+worn*.5); col = mix(col, vec3(.21,.105,.06), smoothstep(.55,.8,b.r+(id-.5)*.35)*.55); col *= .72+.5*c.r;
+  col = mix(vec3(.082,.082,.088), vec3(.165,.158,.155), id*.6+worn*.5); col = mix(col, vec3(.17,.092,.058), smoothstep(.58,.85,b.r+(id-.5)*.35)*.5); col *= .72+.5*c.r;
   rough = .62-.2*worn+.25*soot; metal = .55-.35*soot; h = -.10*line(e,.05)+(b.r-.5)*.05+.03*smoothstep(.1,.2,e);
   col *= 1.-.7*line(e,.05); col += vec3(.09,.07,.055)*line(e-.16,.03);
   vec2 rv = abs(vec2(ex,ey)-.42); float rivet = 1.-smoothstep(.07,.10,length(rv)); h += rivet*.05; col += rivet*.05;
@@ -58,21 +58,21 @@ const GROUND: Record<MapKind, string> = {
   // runners of molten metal under iron grates: two rings and one spoke for each half sector
   float R = uWorld, ch = min(abs(r-R*.3), abs(r-R*.66)); float sp = 6.2832/(uSeats*2.), ta = mod(th-uTurn+sp*.5, sp)-sp*.5; float spoke = abs(sin(ta))*r; if (r > R*.3 && r < R*.66) ch = min(ch, spoke);
   float inCh = 1.-smoothstep(.36,.40,ch), kerb = line(ch-.5,.09); float bar = smoothstep(.42,.5,abs(fract((abs(r-R*.3)<.45||abs(r-R*.66)<.45 ? th*r : r)*1.25)-.5));
-  vec3 lv = lava(p*3.,uTime*5.); float vis = inCh*(1.-bar); emi += lv*vis*1.15; col = mix(col, vec3(.05), inCh); col = mix(col, vec3(.24,.17,.1), kerb); h += kerb*.08 - inCh*.1; metal = mix(metal,.8,kerb);
-  emi += vec3(1.2,.24,.03)*exp(-max(0.,ch-.4)*2.2)*.16;
+  vec3 lv = lava(p*3.,uTime*5.); float vis = inCh*(1.-bar); emi += lv*vis*.34; col = mix(col, vec3(.05), inCh); col = mix(col, vec3(.24,.17,.1), kerb); h += kerb*.08 - inCh*.1; metal = mix(metal,.8,kerb);
+  emi += vec3(1.2,.24,.03)*exp(-max(0.,ch-.4)*2.6)*.05;
   // the outer crust cools and cracks
-  float crust = smoothstep(R*.80,R*.93,r+(a.r-.5)*14.); vec4 v = ns(p*.045+.1); float ck = 1.-smoothstep(.015,.10,v.g+(c.r-.5)*.05); col = mix(col, vec3(.055,.045,.042)*(.6+c.r), crust); rough = mix(rough,.95,crust); metal *= 1.-crust; h += crust*(v.g*.22+c.r*.05); emi += vec3(2.8,.62,.07)*ck*crust*(.55+.45*sin(uTime*.9+a.r*20.));
-  emi += vec3(1.,.20,.025)*exp(-max(0.,s.x)*1.3)*.32*(.6+b.r); col *= .55+.45*smoothstep(0.,1.4,s.x);`,
+  float crust = smoothstep(R*.80,R*.93,r+(a.r-.5)*14.); vec4 v = ns(p*.045+.1); float ck = 1.-smoothstep(.015,.10,v.g+(c.r-.5)*.05); col = mix(col, vec3(.055,.045,.042)*(.6+c.r), crust); rough = mix(rough,.95,crust); metal *= 1.-crust; h += crust*(v.g*.22+c.r*.05); emi += vec3(.62,.12,.016)*ck*crust*(.55+.45*sin(uTime*.9+a.r*20.));
+  emi += vec3(1.,.20,.025)*exp(-max(0.,s.x)*1.8)*.11*(.6+b.r); col *= .55+.45*smoothstep(0.,1.4,s.x);`,
   gearworks: /* glsl */ `
   float r = length(p), th = atan(p.y,p.x); vec4 a = ns(p*.017), b = ns(p*.11+.3), c = ns(p*.6);
   // square deck panels: tread plate, planking and bare brass, picked per panel
   vec2 g = p/4.4, gi = floor(g), gf = (fract(g)-.5)*4.4; float e = 2.2-max(abs(gf.x),abs(gf.y)), id = hash1(gi), k2 = hash1(gi+31.);
   float pol = smoothstep(.3,.7,b.r); vec3 brass = mix(vec3(.30,.19,.075),vec3(.46,.31,.13),pol), iron = mix(vec3(.13,.125,.12),vec3(.2,.19,.18),pol), wood = mix(vec3(.15,.085,.045),vec3(.24,.14,.075),ns(vec2(p.x*.02,p.y*.35)).r);
-  vec2 dq = mat2(.7071,.7071,-.7071,.7071)*p*2.6; vec2 df = fract(dq)-.5; float alt = mod(floor(dq.x)+floor(dq.y),2.); float tread = 1.-smoothstep(.10,.16,length(alt>.5?df*vec2(.42,1.5):df*vec2(1.5,.42)));
-  float isW = step(.62,id)*step(id,.86), isB = step(.86,id); col = iron; metal = .75; rough = .5-.16*pol;
+  vec2 dq = mat2(.7071,.7071,-.7071,.7071)*p*2.6; vec2 df = fract(dq)-.5; float alt = mod(floor(dq.x)+floor(dq.y),2.); float tread = (1.-smoothstep(.08,.18,length(alt>.5?df*vec2(.42,1.5):df*vec2(1.5,.42))))*step(id,.22);
+  float isW = step(.62,id)*step(id,.86), isB = step(.86,id); col = mix(iron, vec3(.13,.155,.17), .55); metal = .45; rough = .6-.1*pol;
   float pl = abs(fract((k2>.5?p.x:p.y)*1.8)-.5)*2.; col = mix(col, wood*(1.-.5*smoothstep(.88,.97,pl)), isW); metal = mix(metal,.0,isW); rough = mix(rough,.82,isW); h = -.03*smoothstep(.88,.97,pl)*isW;
-  col = mix(col, brass, isB); metal = mix(metal,.85,isB); rough = mix(rough,.36,isB); float tr = tread*(1.-isW)*(1.-isB); h += tr*.035; col += tr*vec3(.07,.065,.06);
-  float seam = line(e,.045); h -= seam*.09; col *= 1.-seam*.75; float fr = line(e-.17,.10); col = mix(col, brass*.8, fr*.9); metal = mix(metal,.85,fr); rough = mix(rough,.38,fr); h += fr*.02; vec2 rv = abs(abs(gf)-vec2(2.03)); float rivet = 1.-smoothstep(.05,.08,length(rv)); h += rivet*.05; col += rivet*.12;
+  col = mix(col, brass, isB); metal = mix(metal,.85,isB); rough = mix(rough,.36,isB); float tr = tread*(1.-isW)*(1.-isB); h += tr*.010; col += tr*vec3(.06,.058,.055);
+  float seam = line(e,.045); h -= seam*.09; col *= 1.-seam*.75; float fr = line(e-.17,.10); col = mix(col, brass*.8, fr*.9); metal = mix(metal,.85,fr); rough = mix(rough,.38,fr); h += fr*.012; rough = mix(rough,.5,fr); vec2 rv = abs(abs(gf)-vec2(2.03)); float fine = 1.-smoothstep(.03,.10,fwidth(p.x)+fwidth(p.y)); float rivet = (1.-smoothstep(.05,.08,length(rv)))*fine; h += rivet*.05; col += rivet*.12;
   float oil = smoothstep(.62,.8,a.r*.6+b.a*.55); col *= 1.-oil*.55; rough = mix(rough,.24,oil*.7); col *= .8+.35*c.r;
   // verdigris in the damp corners
   float pat = smoothstep(.55,.75,a.a+(c.r-.5)*.4); col = mix(col, vec3(.09,.19,.155), pat*.35*(1.-isW));
@@ -232,7 +232,7 @@ ${extra?.pars ?? ''}`)
       // heaps of slag that still glow in the cracks
       const top = (d: number, x: number, z: number) => 0.55 + Math.min(1.9, d * 1.75) * (0.82 + 0.22 * Math.sin(x * 2.1) * Math.sin(z * 1.7)) + 0.22 * Math.sin(x * 3.3 + z * 2.1);
       const rock = this.std({ side: THREE.DoubleSide }, 'slag', /* glsl */ `vec2 q = vW.xz*.9+vW.y*.7; vec4 a = ns(q*.09), b = ns(q*.33), v = ns(q*.10+.2); col = mix(vec3(.05,.042,.04),vec3(.17,.12,.095),b.r*.8)*(.6+.6*a.r); rough = .88-.25*b.a; metal = .15; h = v.g*.35+b.r*.16;
-        float ck = 1.-smoothstep(.02,.13,v.g+(b.r-.5)*.08); float low = 1.-smoothstep(.2,2.3,vW.y); emi = vec3(3.,.66,.08)*ck*(.25+low)*(.6+.4*sin(uTime*1.1+a.r*18.)); emi += vec3(.8,.14,.02)*pow(low,3.)*.35;`);
+        float ck = 1.-smoothstep(.02,.13,v.g+(b.r-.5)*.08); float low = 1.-smoothstep(.2,2.3,vW.y); emi = vec3(1.25,.25,.03)*ck*(.2+low)*(.6+.4*sin(uTime*1.1+a.r*18.)); emi += vec3(.8,.14,.02)*pow(low,3.)*.12;`);
       this.add(this.sweep(loops, [[0.42, -0.05], [0.2, 0.25], [0, 0.56]], 0.1), rock, true); this.add(this.lid(this.solid, 0, top), rock, true);
     } else {
       const H = 1.9, brick = this.std({}, 'brasswall', /* glsl */ `vec2 q = vec2(vUv2.x, vW.y); vec4 b = ns(q*.2), c = ns(q*.9); float pl = 2.4, x = mod(q.x,pl), e = min(x,pl-x); float y = q.y; col = mix(vec3(.27,.165,.06),vec3(.50,.33,.13),smoothstep(.25,.75,b.r)); metal = .88; rough = .36+.25*b.a; h = 0.;
@@ -246,7 +246,7 @@ ${extra?.pars ?? ''}`)
   }
 
   private rock(key: string, tint: string, glow: string): THREE.MeshStandardMaterial {
-    return this.std({ side: THREE.DoubleSide }, 'rock-' + key, /* glsl */ `vec3 w = abs(vWN); vec2 q = w.x > w.z ? vW.zy : vW.xy; vec4 a = ns(q*vec2(.05,.11)), b = ns(q*vec2(.16,.3)), c = ns(q*.6); float st = ns(vec2(q.x*.012,q.y*.21)).r; col = mix(${tint})*(.55+.75*c.r); col *= .65+.7*st; col *= mix(1.,.22,smoothstep(0.,9.,-vW.y)); rough = .92; h = b.r*.4+c.r*.1+st*.35; ${glow}`);
+    return this.std({ side: THREE.DoubleSide }, 'rock-' + key, /* glsl */ `vec3 w = abs(vWN); vec2 q = w.x > w.z ? vW.zy : vW.xy; vec4 a = ns(q*vec2(.05,.11)), b = ns(q*vec2(.16,.3)), c = ns(q*.6); float st = ns(vec2(q.x*.012,q.y*.21)).r; col = mix(${tint})*(.55+.75*c.r); col *= .65+.7*st; col *= mix(1.,.22,smoothstep(.5,7.,-vW.y)); rough = .92; h = b.r*.4+c.r*.1+st*.35; ${glow}`);
   }
   private buildChasm(): void {
     const loops = this.outline(this.chasm, 0); if (!loops.length) return;
@@ -269,12 +269,12 @@ ${extra?.pars ?? ''}`)
       const m = new THREE.ShaderMaterial({ uniforms: { ...this.uniforms, uFog: { value: new THREE.Color(this.look.fog) } }, transparent: blend, depthWrite: !blend, vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }', fragmentShader: `varying vec3 vW; uniform float uWorld; uniform vec3 uFog;${NOISE} void main(){ vec2 p = vW.xz; float r = length(p); vec4 o = vec4(0.,0.,0.,1.); ${frag} gl_FragColor = o; }` });
       const o = new THREE.Mesh(g, m); o.position.y = y; o.renderOrder = order; this.group.add(o); this.depths.push(o);
     };
-    if (kind === 'foundry') plane(-9, 'o.rgb = lava(p,uTime)*.8; vec4 v = ns(p*.017); float cr = smoothstep(.12,.34,v.g+(ns(p*.09).r-.5)*.22); o.rgb = mix(o.rgb, vec3(.05,.02,.014)*(.6+ns(p*.2).r), cr*.93); o.rgb = mix(o.rgb, uFog*.7, smoothstep(uWorld*1.05,uWorld*2.2,r)*.8);', false, 0);
+    if (kind === 'foundry') plane(-9, 'o.rgb = lava(p,uTime)*.42; vec4 v = ns(p*.017); float cr = smoothstep(.12,.34,v.g+(ns(p*.09).r-.5)*.22); o.rgb = mix(o.rgb, vec3(.05,.02,.014)*(.6+ns(p*.2).r), cr*.93); o.rgb = mix(o.rgb, uFog*.7, smoothstep(uWorld*1.05,uWorld*2.2,r)*.8);', false, 0);
     else if (kind === 'gearworks') { plane(-15, 'float n = ns(p*.02).r; vec2 g = fract(p*.16)-.5, i = floor(p*.16); float l = step(.80,hash1(i)); o.rgb = vec3(.030,.022,.013)*(.4+n) + vec3(1.5,.72,.2)*l*smoothstep(.10,.0,length(g))*(.5+.5*sin(uTime*2.+hash1(i+5.)*20.)); o.rgb = mix(o.rgb, uFog*.35, smoothstep(uWorld,uWorld*2.2,r)*.8);', false, 0); plane(-6.5, 'float n = ns(p*.012+vec2(uTime*.004,0.)).r, m = ns(p*.03-vec2(uTime*.006,uTime*.003)).r; float k = smoothstep(.42,.8,n*.6+m*.5); o = vec4(vec3(.50,.36,.20)*(.5+.6*m), k*.42);', true, 1); }
     else {
-      plane(-16, 'o.rgb = mix(vec3(.10,.19,.23),vec3(.22,.36,.42),ns(p*.01+uTime*.002).r);', false, 0);
-      const fog = (s: number, a: number) => `float n = ns(p*${s}+vec2(uTime*.0045,uTime*.002)).r, m = ns(p*${s}*2.7-vec2(uTime*.007,-uTime*.003)).r; float k = smoothstep(.30,.80,n*.62+m*.48); o = vec4(mix(vec3(.24,.38,.44),vec3(.66,.76,.78),k*.9+.1*m), k*${a});`;
-      plane(-7.5, fog(0.011, 0.85), true, 1); plane(-4.2, fog(0.016, 0.62), true, 2); if (this.quality > 0) plane(-2.0, fog(0.021, 0.34), true, 3);
+      plane(-16, 'o.rgb = mix(vec3(.035,.08,.105),vec3(.09,.17,.21),ns(p*.01+uTime*.002).r);', false, 0);
+      const fog = (s: number, a: number) => `float n = ns(p*${s}+vec2(uTime*.0045,uTime*.002)).r, m = ns(p*${s}*2.7-vec2(uTime*.007,-uTime*.003)).r; float k = smoothstep(.30,.80,n*.62+m*.48); o = vec4(mix(vec3(.16,.27,.33),vec3(.50,.62,.66),k*.9+.1*m), k*${a});`;
+      plane(-11, fog(0.011, 0.75), true, 1); plane(-8, fog(0.016, 0.42), true, 2); if (this.quality > 0) plane(-5.5, fog(0.021, 0.2), true, 3);
     }
   }
 
@@ -305,6 +305,8 @@ ${extra?.pars ?? ''}`)
         this.spinners.push({ pool: 'cog', x: cx, y: 2.3, z: cz, r: 1.0, speed: 0.8 * s, rx: 0, rz: 0, ry: r() * 6, h: 1 }, { pool: 'cog', x: cx + Math.cos(a) * 1.62, y: 2.3, z: cz + Math.sin(a) * 1.62, r: 0.66, speed: -1.2 * s, rx: 0, rz: 0, ry: r() * 6, h: 1 });
         if (r() < 0.35) this.emitters.push({ x: cx - Math.cos(a) * 1.6, y: 2.3, z: cz - Math.sin(a) * 1.6, kind: 'steam' });
       }
+      const boxes: number[][] = []; for (let t = 0; t < 1500 && boxes.length < 12 + this.map.players * 4; t++) { const a = r() * 6.283, d = Math.sqrt(r()) * (R - 1), x = Math.cos(a) * d, z = Math.sin(a) * d, c = this.clear(x, z); if ((c > 0.3 && c < 0.6) || (d > R - 1.5 && c > 2)) boxes.push([x, z, r() * 6.28, r()]); }
+      still((put) => boxes.forEach(([x, z, a, k]) => { put(k < 0.5 ? 'crate' : 'barrel', x, 0, z, a, 0.8, 0.8, 0.8); if (k < 0.2) put('barrel', x + Math.cos(a) * 0.7, 0, z + Math.sin(a) * 0.7, a, 0.7, 0.7, 0.7); }));
       still((put) => { for (const g of this.gaps) for (const s of [-1, 1]) put('pylon', g.x - Math.sin(g.a) * (g.w / 2 + 0.75) * s, 0, -(g.y + Math.cos(g.a) * (g.w / 2 + 0.75) * s), 0, 1, 1, 1); });
     }
     if (kind === 'causeway') {
@@ -314,6 +316,10 @@ ${extra?.pars ?? ''}`)
       still((put) => rocks.forEach((q) => put('rock', q[0], q[1], q[2], q[3], q[4], q[5], q[6])));
       // boulders and posts along the drops
       const stones: number[][] = []; for (let t = 0; t < 500 && stones.length < 90; t++) { const a = r() * 6.283, d = Math.sqrt(r()) * R, x = Math.cos(a) * d, z = Math.sin(a) * d, c = this.clear(x, z); if ((c > 0.25 && c < 0.8) || (d > R - 1.6 && c > 1)) if (this.gaps.every((g) => Math.hypot(g.x - x, -g.y - z) > g.w / 2 + 2.6)) stones.push([x, z, 0.18 + r() * 0.38, r() * 6]); }
+      const spot = (n: number, lo: number, hi: number, f: (x: number, z: number, c: number) => boolean): number[][] => { const o: number[][] = []; for (let t = 0; t < n * 30 && o.length < n; t++) { const a = r() * 6.283, d = Math.sqrt(r()) * (R - 0.8), x = Math.cos(a) * d, z = Math.sin(a) * d, c = this.clear(x, z); if (c > lo && c < hi && f(x, z, c) && this.gaps.every((g) => Math.hypot(g.x - x, -g.y - z) > g.w / 2 + 2.4)) o.push([x, z, r() * 6.28, r()]); } return o; };
+      const edge = (x: number, z: number) => Math.hypot(x, z) > R - 2.6;
+      const ruins = spot(4 + this.map.players * 2, 1.2, 99, edge), bushes = spot(30 + this.map.players * 8, 0.55, 99, (x, z, c) => c < 1.3 || edge(x, z)), tufts = spot(Math.min(700, Math.round(R * R * 0.16)), 0.35, 99, () => true);
+      still((put) => { ruins.forEach(([x, z, a, k]) => put('ruin', x, 0, z, a, 0.85 + k * 0.3, 0.7 + k * 0.6, 0.85 + k * 0.3)); bushes.forEach(([x, z, a, k]) => put('bush', x, 0, z, a, 0.6 + k * 0.6, 0.55 + k * 0.6, 0.6 + k * 0.6)); if (this.quality > 0) tufts.forEach(([x, z, a, k]) => put('tuft', x, 0, z, a, 0.8 + k * 0.6, 0.6 + k * 0.7, 0.8 + k * 0.6)); });
       still((put) => stones.forEach(([x, z, s, a]) => put('rock', x, s * 0.2, z, a, s * 1.3, s * 0.8, s)));
     }
     if (kind === 'foundry') {
