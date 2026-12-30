@@ -235,7 +235,11 @@ impl Core {
             games.insert(game.id.clone(), game);
         }
         let replays = PathBuf::from(env("AR_REPLAYS", "replays"));
-        std::fs::create_dir_all(&replays)?;
+        let cap = env("AR_REPLAY_MB", "1024")
+            .parse::<u64>()?
+            .checked_mul(1048576)
+            .ok_or_else(|| anyhow::anyhow!("invalid AR_REPLAY_MB"))?;
+        runner::prepare_replays(&replays, cap)?;
         let mut core = Self {
             db,
             settings,
@@ -256,7 +260,7 @@ impl Core {
             live: HashMap::new(),
             worker: env("AR_WORKER", "target/release/ar-worker").into(),
             replays,
-            cap: env("AR_REPLAY_MB", "1024").parse::<u64>()? * 1048576,
+            cap,
             tests: 0,
             maintenance: 0,
             ladder_next: 0,

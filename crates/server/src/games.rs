@@ -15,6 +15,8 @@ pub struct Game {
     pub status: String,
     pub seats: Vec<Seat>,
     pub private: bool,
+    #[serde(default)]
+    automatic: bool,
     title: String,
     host: String,
     players: usize,
@@ -44,6 +46,7 @@ impl Game {
             map: "random".into(),
             seats,
             private: false,
+            automatic: false,
             code: None,
             fill_with_bots: false,
             created_at: now(),
@@ -162,12 +165,31 @@ impl Core {
             .query_row("select data from games where id=?", [id], |r| r.get(0))?;
         serde_json::from_str(&data).map_err(|_| missing())
     }
+    fn public_game(&self, g: &Game, user: Option<i64>) -> V {
+        let mut v = g.public(user);
+        // Lobby membership is already known. Don't disclose the random map
+        // draw or the shuffled seat positions before the first delayed hello.
+        if g.delay_s > 0 && self.live.get(&g.id).is_some_and(|l| !l.broadcast_started()) {
+            v["map"] = json!("random");
+            v["seats"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        }
+        v
+    }
     pub fn list_games(&self, user: Option<i64>, admin: bool) -> Result<Vec<V>> {
         let mut games = vec![];
-        for data in self.db.prepare("select data from games order by status in ('open','running','queued') desc,rowid desc limit 200")?.query_map([],|r|r.get::<_,String>(0))?{
- let g:Game=serde_json::from_str(&data?).map_err(|_|missing())?;
- if admin||self.can_see(&g,user)?{games.push(g.public(user))}
- }
+        let mut stmt = self.db.prepare(
+            "select data from games
+             order by status in ('open','running','queued') desc,rowid desc limit 200",
+        )?;
+        for data in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let g: Game = serde_json::from_str(&data?).map_err(|_| missing())?;
+            if admin || self.can_see(&g, user)? {
+                games.push(self.public_game(&g, user))
+            }
+        }
         Ok(games)
     }
     pub fn cancel(&mut self, id: &str) -> Result<()> {
@@ -222,6 +244,15 @@ impl Core {
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        if !e.is_object()
+            || (!e["telegraph"].is_null() && !e["telegraph"].is_boolean())
+            || (!e["script"].is_null() && !e["script"].is_string())
+        {
+            return fail(
+                400,
+                "Send an entry object with an optional script name and telegraph flag.",
+            );
+        }
         let telegraph = e["telegraph"] == true;
         let script = e["script"]
             .as_str()
@@ -229,8 +260,6 @@ impl Core {
             .map(String::from);
         if let Some(s) = &script {
             self.source(id, s)?;
-        } else if !telegraph {
-            return fail(400, "Choose an uploaded script or enable telegraph.");
         }
         let class = if !telegraph {
             "script"
@@ -259,7 +288,7 @@ impl Core {
                 if !self.can_see(&g, user)? {
                     return Err(missing());
                 }
-                g.public(user)
+                self.public_game(&g, user)
             }
             ("POST", ["games"]) => {
                 let seat = self.seat(auth(user)?, &b["entry"])?;
@@ -364,16 +393,37 @@ impl Core {
             return Ok(None);
         }
         let mut seats = vec![];
-        for row in self.db.prepare("select id,name,active_script,priority from accounts where not disabled and active_script is not null order by priority desc,last_game asc,random()")?.query_map([],|r|Ok(Seat{owner:r.get(0)?,name:r.get(1)?,script:r.get(2)?,priority:r.get(3)?,class:"script".into(),telegraph:false}))?{
- let s=row?;if self.game_for(s.owner).is_none()&&!self.queue.iter().any(|q|q.owner==s.owner){seats.push(s)}
- if seats.len()==8{break}
- }
+        let mut candidates = self.db.prepare(
+            "select id,name,active_script,priority from accounts
+             where not disabled and active_script is not null
+             order by priority desc,last_game asc,random()",
+        )?;
+        for row in candidates.query_map([], |r| {
+            Ok(Seat {
+                owner: r.get(0)?,
+                name: r.get(1)?,
+                script: r.get(2)?,
+                priority: r.get(3)?,
+                class: "script".into(),
+                telegraph: false,
+            })
+        })? {
+            let s = row?;
+            if self.game_for(s.owner).is_none() && !self.queue.iter().any(|q| q.owner == s.owner) {
+                seats.push(s)
+            }
+            if seats.len() == 8 {
+                break;
+            }
+        }
         if seats.len() < 2 {
             self.ladder_next = now() + 2;
             return Ok(None);
         }
         seats.truncate(OsRng.gen_range(2..=seats.len()));
-        Ok(Some(Game::new(seats, "Automatic ladder")))
+        let mut g = Game::new(seats, "Automatic ladder");
+        g.automatic = true;
+        Ok(Some(g))
     }
     fn start(&mut self, app: &App, mut g: Game) -> Result<()> {
         if g.fill_with_bots {
@@ -447,11 +497,34 @@ impl Core {
                 self.db.execute("delete from accounts where id=?", [id])?;
             }
         }
-        while self.live.values().filter(|l| !l.done).count() + self.tests
-            < self.settings.max_matches
-        {
+        loop {
+            let busy = self.live.values().filter(|l| !l.done).count() + self.tests;
+            if busy >= self.settings.max_matches {
+                // Automatic games use spare capacity. Yield the newest one
+                // without awarding points when a human-scheduled match is ready.
+                let waiting = self.queue.len() >= 2
+                    || self
+                        .games
+                        .values()
+                        .any(|g| g.status != "running" && g.ready());
+                if !waiting {
+                    break;
+                }
+                let Some(id) = self
+                    .games
+                    .values()
+                    .filter(|g| g.automatic && self.live.get(&g.id).is_some_and(|l| !l.done))
+                    .max_by_key(|g| g.started_at)
+                    .map(|g| g.id.clone())
+                else {
+                    break;
+                };
+                self.cancel(&id)?;
+                // Give the killed subprocess a scheduling turn to exit.
+                break;
+            }
             let Some(g) = self.next_game()? else { break };
-            self.start(app, g)?
+            self.start(app, g)?;
         }
         Ok(())
     }

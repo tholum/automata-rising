@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 import requests
 import websocket
@@ -269,9 +270,88 @@ class Integration(unittest.TestCase):
         self.call("status")
         self.call("status", ip="198.51.100.22", status=403)
 
+    def test_ladder_yields_and_replay_cap(self):
+        s = self.s
+        s.settings(max_matches=1)
+        a, b, c = (self.signup(n) for n in ("alpha", "bravo", "charlie"))
+        for key in [a, b]:
+            self.call("scripts/bot", key, data="long", method="PUT")
+            self.call("scripts/bot/activate", key, {})
+        for _ in range(70):
+            auto = self.call("me", a)["match_id"]
+            if auto:
+                break
+            time.sleep(.05)
+        self.assertTrue(auto)
+        self.assertEqual(auto, self.call("me", b)["match_id"])
+        created = self.call("games", c, {"players": 8, "entry": {}, "fill_with_bots": True})
+        gid = created["id"]
+        self.call(f"games/{gid}/start", c, {})
+        s.wait(gid)
+        self.assertEqual(self.call("games/" + auto)["status"], "void")
+        self.call("ladder/leave", a, {})
+        self.call("ladder/leave", b, {})
+        self.assertEqual(len(s.wait(gid, "finished")["seats"]), 8)
+        s.stop()
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("update accounts set created_at=1")
+        partial = s.dir / "replays" / ("a" * 20 + ".part")
+        partial.touch()
+        with unittest.mock.patch.dict(os.environ, {"AR_REPLAY_MB": "0"}):
+            s.start()
+        self.assertFalse(partial.exists())
+        self.assertEqual(self.call("me", c)["played"], 1)
+        self.call("me", a, status=401)
+        self.call(f"matches/{gid}/replay", status=404)
+
+    def test_priority_and_limits(self):
+        s = self.s
+        s.settings(max_matches=1, test_limit=15, socket_limit=1)
+        first, normal, waiting, other = [self.signup(k) for k in ("first", "normal", "waiter", "other")]
+        vip = self.signup("vip", invite=self.call("admin/invites", body={})["code"])
+        for k in [first, normal, vip]:
+            self.call("scripts/bot", k, data="long", method="PUT")
+        def game(k):
+            return self.call("games", k, {"players": 2, "fill_with_bots": True, "start_after_s": 0, **SCRIPT})["id"]
+        def cancel(gid):
+            self.call(f"admin/games/{gid}/cancel", body={})
+        active = game(first)
+        s.wait(active)
+        self.call("queue", first, TELE, status=409)
+        regular, preferred = game(normal), game(vip)
+        cancel(active)
+        s.wait(preferred)
+        self.assertNotEqual(self.call("games/" + regular)["status"], "running")
+        self.call("queue", waiting, TELE)
+        self.call("queue", other, TELE)
+        cancel(preferred)
+        self.call("queue", vip, TELE)
+        s.wait(regular)
+        cancel(regular)
+        for _ in range(30):
+            gid = self.call("me", vip)["match_id"]
+            if gid:
+                break
+            time.sleep(.05)
+        self.assertTrue(gid)
+        self.assertTrue(self.call("me", other)["queued"])
+        socket = s.socket(gid, vip)
+        with self.assertRaises(websocket.WebSocketBadStatusException) as error:
+            s.socket(gid)
+        self.assertEqual(error.exception.status_code, 429)
+        socket.close(timeout=.1)
+        cancel(gid)
+        s.settings(test_limit=1, api_limit=2)
+        ip = "198.51.100.20"
+        self.call("test", first, body={"source": "x"}, ip=ip)
+        self.call("test", first, body={"source": "x"}, ip=ip, status=429)
+        self.call("status", ip="198.51.100.21", status=429)
+
     def test_delay(self):
         s = self.s
         a, b = self.signup("alpha"), self.signup("bravo")
+        s.settings(pow_threshold=1, invite_threshold=2)
+        self.assertEqual(self.call("status")["signup_mode"], "invite")
         self.call("queue", a, TELE)
         self.call("queue", b, TELE)
         start = time.monotonic()
