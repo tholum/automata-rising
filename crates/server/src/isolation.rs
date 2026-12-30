@@ -160,7 +160,9 @@ pub fn spawn(path: &Path, check_only: bool) -> io::Result<Child> {
             ))?;
             for (resource, n) in [
                 (RLIMIT_AS, 1536 * 1024 * 1024),
-                (RLIMIT_NPROC, 512),
+                // Per real uid (a developer desktop can already have thousands of threads).
+                // The dedicated production uid also has systemd TasksMax=96.
+                (RLIMIT_NPROC, 8192),
                 (RLIMIT_NOFILE, 64),
                 (RLIMIT_FSIZE, 0),
                 (RLIMIT_CORE, 0),
