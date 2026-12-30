@@ -14,19 +14,27 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
   let powAbort: AbortController | null = null;
 
   const body = el('div', { class: 'stack' });
-  root.append(
+  const headerBanner = el(
+    'div',
+    { class: 'art-banner art-banner-compact' },
+    el('img', {
+      src: '/art/listing.webp',
+      alt: '',
+      width: '1376',
+      height: '768',
+      loading: 'lazy',
+      decoding: 'async',
+      class: 'art-banner-img',
+      'aria-hidden': 'true',
+    }),
     el(
-      'header',
-      { class: 'page-head' },
-      el(
-        'div',
-        null,
-        el('h1', null, 'Account'),
-        el('p', { class: 'muted-sm' }, 'Your private key is your account. Keys are shown once and never stored unless you ask.')
-      )
-    ),
-    body
+      'div',
+      { class: 'art-banner-inner stack-xs' },
+      el('h1', null, 'Account'),
+      el('p', { class: 'muted-sm' }, 'Your private key is your account. Keys are shown once and never stored unless you ask.')
+    )
   );
+  root.append(headerBanner, body);
 
   function showOneTimeKeyVault(key: string, accountName: string, wasRotated = false, gameId?: string | null): void {
     clear(body);

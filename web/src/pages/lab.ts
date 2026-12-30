@@ -2,9 +2,26 @@
 
 import { ApiError, api, getApiKey, parseReplayJsonl } from '../api';
 import { ArenaView } from '../arena/arenaView';
+import { createIconImg, type ArtIconName } from '../art';
 import { navigate } from '../router';
 import type { ScriptMeta, TestResponse } from '../types';
 import { clear, el, showDialog, toast } from '../ui';
+
+const LAB_ICONS: Array<{ name: ArtIconName; label: string; tip: string }> = [
+  { name: 'tinker', label: 'tinker', tip: 'Mines brass, builds & repairs' },
+  { name: 'rifleman', label: 'rifleman', tip: 'Cheap, hits ground & air' },
+  { name: 'furnace', label: 'furnace', tip: 'Close-range AoE burn' },
+  { name: 'tank', label: 'tank', tip: 'Long-range dodgeable splash shells' },
+  { name: 'walker', label: 'walker', tip: 'Gatling all-rounder, anti-air' },
+  { name: 'gyro', label: 'gyro', tip: 'Fast flying scout & raider' },
+  { name: 'citadel', label: 'citadel', tip: 'Main base — lose it and you are out' },
+  { name: 'boiler', label: 'boiler', tip: '+8 steam supply cap' },
+  { name: 'pump', label: 'pump', tip: 'Aether extractor (on vents)' },
+  { name: 'barracks', label: 'barracks', tip: 'Trains rifleman & furnace' },
+  { name: 'works', label: 'works', tip: 'Trains tank & walker' },
+  { name: 'skydock', label: 'skydock', tip: 'Trains gyro' },
+  { name: 'tower', label: 'tower', tip: 'Defensive turret (ground & air)' },
+];
 
 const STARTER_SCRIPT = `// AutomataRising starter bot — read /LLM.md for the full scripting API.
 function think(g) {
@@ -134,6 +151,32 @@ export function mountLabPage(): { root: HTMLElement; dispose: () => void } {
     'Activate on ladder'
   );
 
+  const refStrip = el(
+    'div',
+    { class: 'lab-ref-strip', 'aria-label': 'Unit and building identifiers' },
+    ...LAB_ICONS.map((item) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'lab-icon-chip',
+          title: `${item.label}: ${item.tip} (click to insert "${item.label}")`,
+          onClick: () => {
+            const s = editorEl.selectionStart;
+            const end = editorEl.selectionEnd;
+            const ins = `"${item.label}"`;
+            editorEl.value = `${editorEl.value.slice(0, s)}${ins}${editorEl.value.slice(end)}`;
+            editorEl.focus();
+            editorEl.setSelectionRange(s + ins.length, s + ins.length);
+            updateGutter();
+          },
+        },
+        createIconImg(item.name, 20),
+        el('span', { class: 'mono' }, item.label)
+      )
+    )
+  );
+
   const labGrid = el(
     'div',
     { class: 'lab-grid' },
@@ -147,6 +190,7 @@ export function mountLabPage(): { root: HTMLElement; dispose: () => void } {
         el('div', { class: 'row-gap-xs wrap' }, mapSel, vsSel, seedIn, testBtn)
       ),
       slotListEl,
+      refStrip,
       el('div', { class: 'editor-wrap' }, gutterEl, editorEl)
     ),
     el(
@@ -372,38 +416,46 @@ export function mountLabPage(): { root: HTMLElement; dispose: () => void } {
 
       // Show replay viewer if the test returned a replay, frames, or match_id
       if (res.replay || (res.header && res.frames) || res.match_id) {
+        const openPreview = () => {
+          previewArena?.dispose();
+          clear(previewWrap);
+          previewWrap.classList.remove('hidden');
+          try {
+            if (res.header && res.frames) {
+              previewArena = new ArenaView({
+                source: { kind: 'inline-replay', header: res.header, frames: res.frames },
+                embedded: false,
+              });
+            } else if (res.replay) {
+              const parsed = parseReplayJsonl(res.replay);
+              previewArena = new ArenaView({
+                source: { kind: 'inline-replay', header: parsed.header, frames: parsed.frames },
+                embedded: false,
+              });
+            } else if (res.match_id) {
+              previewArena = new ArenaView({
+                source: { kind: 'replay', matchId: res.match_id },
+                embedded: false,
+              });
+            }
+            if (previewArena) previewWrap.appendChild(previewArena.root);
+          } catch (e) {
+            toast(e instanceof Error ? e.message : 'Could not open test replay', 'error');
+          }
+        };
+
         const watchBtn = el(
           'button',
           {
             type: 'button',
-            class: 'btn btn-sm btn-secondary',
-            onClick: () => {
-              previewArena?.dispose();
-              clear(previewWrap);
-              previewWrap.classList.remove('hidden');
-              if (res.header && res.frames) {
-                previewArena = new ArenaView({
-                  source: { kind: 'inline-replay', header: res.header, frames: res.frames },
-                  embedded: true,
-                });
-              } else if (res.replay) {
-                const parsed = parseReplayJsonl(res.replay);
-                previewArena = new ArenaView({
-                  source: { kind: 'inline-replay', header: parsed.header, frames: parsed.frames },
-                  embedded: true,
-                });
-              } else if (res.match_id) {
-                previewArena = new ArenaView({
-                  source: { kind: 'replay', matchId: res.match_id },
-                  embedded: true,
-                });
-              }
-              if (previewArena) previewWrap.appendChild(previewArena.root);
-            },
+            class: 'btn btn-sm btn-primary',
+            onClick: openPreview,
           },
           'Watch test match'
         );
         resultSummaryEl.appendChild(watchBtn);
+      } else if (res.replay_omitted) {
+        resultSummaryEl.appendChild(el('p', { class: 'muted-xs' }, res.replay_omitted));
       }
 
       renderLogs(res.logs ?? [], res.errors ?? []);

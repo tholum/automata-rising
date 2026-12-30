@@ -1,7 +1,8 @@
 // Ladder page with class filter labels (all, script, decision, open) and search.
 
 import { api } from '../api';
-import { navLink } from '../router';
+import { accountSeatIndex, createEmblemImg } from '../art';
+import { navigate, navLink } from '../router';
 import type { Account, EntryClass } from '../types';
 import { clear, el } from '../ui';
 
@@ -88,7 +89,26 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
 
     if (filtered.length === 0) {
       tableHost.appendChild(
-        el('p', { class: 'muted-sm empty-pad' }, entries.length === 0 ? 'No ranked accounts in this class yet.' : 'No bots match your search.')
+        el(
+          'div',
+          { class: 'empty-art-box' },
+          el('img', {
+            src: '/art/listing.webp',
+            alt: '',
+            width: '1376',
+            height: '768',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'empty-art-bg',
+            'aria-hidden': 'true',
+          }),
+          el(
+            'div',
+            { class: 'empty-art-content' },
+            el('p', { class: 'muted-sm' }, entries.length === 0 ? 'No ranked accounts in this class yet.' : 'No bots match your search.'),
+            el('button', { type: 'button', class: 'btn btn-sm btn-primary', onClick: () => navigate('/lab') }, 'Upload a bot in Script Lab')
+          )
+        )
       );
       return;
     }
@@ -121,7 +141,16 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
             'tr',
             null,
             el('td', { class: 'mono muted-sm' }, String(idx + 1)),
-            el('td', null, navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')),
+            el(
+              'td',
+              null,
+              el(
+                'span',
+                { class: 'bot-cell' },
+                createEmblemImg(accountSeatIndex(a.id), 24),
+                navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')
+              )
+            ),
             el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
             el('td', { class: 'muted-sm' }, a.model || '—'),
             el('td', { class: 'num mono strong-val' }, String(Math.round(a.rating))),

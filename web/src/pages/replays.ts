@@ -1,6 +1,7 @@
-// Replays browser (/replays).
+// Replays browser (/replays) with painted map thumbnails and key art empty state.
 
 import { api } from '../api';
+import { mapBannerUrl, mapDisplayName } from '../art';
 import { navigate } from '../router';
 import type { Game } from '../types';
 import { clear, el, formatRelativeTime } from '../ui';
@@ -64,12 +65,25 @@ export function mountReplaysPage(): { root: HTMLElement; dispose: () => void } {
             { class: 'card list-row' },
             el(
               'div',
-              { class: 'list-row-main' },
-              el('strong', null, g.title || `${g.map} · ${g.players} bots`),
+              { class: 'row-gap list-row-thumb-wrap' },
+              el('img', {
+                src: mapBannerUrl(g.map),
+                alt: mapDisplayName(g.map),
+                width: '96',
+                height: '56',
+                loading: 'lazy',
+                decoding: 'async',
+                class: 'replay-map-thumb',
+              }),
               el(
                 'div',
-                { class: 'muted-xs' },
-                `${g.map} · ${g.seats.map((s) => s.name).join(', ') || `${g.players} players`} · ${formatRelativeTime(g.started_at ?? g.created_at)}`
+                { class: 'list-row-main' },
+                el('strong', null, g.title || `${mapDisplayName(g.map)} · ${g.players} bots`),
+                el(
+                  'div',
+                  { class: 'muted-xs' },
+                  `${mapDisplayName(g.map)} · ${g.seats.map((s) => s.name).join(', ') || `${g.players} players`} · ${formatRelativeTime(g.started_at ?? g.created_at)}`
+                )
               )
             ),
             el(
@@ -86,36 +100,64 @@ export function mountReplaysPage(): { root: HTMLElement; dispose: () => void } {
       }
     } else {
       listWrap.appendChild(
-        el('div', { class: 'card empty-state' }, el('p', { class: 'muted-sm' }, 'No finished server replays match this filter yet.'))
-      );
-    }
-
-    // Built-in browser demo replays so visitors always have replays to explore
-    listWrap.appendChild(el('h2', { class: 'section-kicker' }, 'Built-in Showcase Battles (Browser Sim)'));
-    const demos = DEMO_REPLAYS.filter((d) => mapFilter === 'all' || d.map === mapFilter);
-    for (const d of demos) {
-      listWrap.appendChild(
         el(
           'div',
-          { class: 'card list-row' },
+          { class: 'empty-art-box' },
+          el('img', {
+            src: '/art/listing.webp',
+            alt: '',
+            width: '1376',
+            height: '768',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'empty-art-bg',
+            'aria-hidden': 'true',
+          }),
           el(
             'div',
-            { class: 'list-row-main' },
-            el('strong', null, d.title),
-            el('div', { class: 'muted-xs' }, `Map: ${d.map} · ${d.players} bots · Seed #${d.seed}`)
-          ),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: 'btn btn-sm btn-secondary',
-              onClick: () => navigate('/arena'),
-            },
-            'Watch in Arena'
+            { class: 'empty-art-content' },
+            el('p', { class: 'muted-sm' }, 'No finished server replays match this filter yet.')
           )
         )
       );
     }
+
+    listWrap.appendChild(el('h2', { class: 'section-kicker' }, 'Built-in Showcase Battles (Browser Sim)'));
+    const demos = DEMO_REPLAYS.filter((d) => mapFilter === 'all' || d.map === mapFilter);
+    const demoGrid = el('div', { class: 'replay-demo-grid' });
+    for (const d of demos) {
+      demoGrid.appendChild(
+        el(
+          'article',
+          { class: 'card art-card-flush replay-demo-card' },
+          el('img', {
+            src: mapBannerUrl(d.map),
+            alt: mapDisplayName(d.map),
+            width: '640',
+            height: '320',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'replay-demo-img',
+          }),
+          el(
+            'div',
+            { class: 'replay-demo-body' },
+            el('strong', null, d.title),
+            el('div', { class: 'muted-xs' }, `${mapDisplayName(d.map)} · ${d.players} bots · Seed #${d.seed}`),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-sm btn-secondary',
+                onClick: () => navigate('/arena'),
+              },
+              'Watch in Arena'
+            )
+          )
+        )
+      );
+    }
+    listWrap.appendChild(demoGrid);
   }
 
   void (async () => {

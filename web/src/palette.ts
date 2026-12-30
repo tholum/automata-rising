@@ -26,46 +26,22 @@ export function seatPalette(seat: number): PlayerPalette {
   return PLAYER_PALETTE[idx];
 }
 
-export function createEmblemSvg(seat: number, size = 14): SVGSVGElement {
+export function createEmblemSvg(seat: number, size = 22): SVGSVGElement {
   const pal = seatPalette(seat);
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   svg.classList.add('seat-emblem');
 
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('fill', pal.hex);
-  let d = '';
-  switch (pal.emblem) {
-    case 'gear':
-      d = 'M8 1.5l1.3 1.7 2.1-.4.4 2.1 1.7 1.3-1 1.9 1 1.9-1.7 1.3-.4 2.1-2.1-.4L8 14.5l-1.3-1.7-2.1.4-.4-2.1-1.7-1.3 1-1.9-1-1.9 1.7-1.3.4-2.1 2.1.4zM8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2z';
-      break;
-    case 'bolt':
-      d = 'M9.5 1L3 9h4.4L6.2 15 13 7H8.6z';
-      break;
-    case 'crown':
-      d = 'M2 12.5h12l1-7.5-3.5 3L8 3 4.5 8 1 5z';
-      break;
-    case 'diamond':
-      d = 'M8 1.2L14.5 8 8 14.8 1.5 8z';
-      break;
-    case 'star':
-      d = 'M8 1.2l2.1 4.4 4.8.7-3.5 3.3.8 4.8L8 12.1 3.8 14.4l.8-4.8-3.5-3.3 4.8-.7z';
-      break;
-    case 'chevron':
-      d = 'M2 11.5L8 3.5l6 8-2.4 1.3L8 8l-3.6 4.8z';
-      break;
-    case 'shield':
-      d = 'M8 1.3L14 3.5v4.3c0 3.4-2.5 5.8-6 7-3.5-1.2-6-3.6-6-7V3.5z';
-      break;
-    case 'cross':
-      d = 'M6 1.5h4v4.5h4.5v4H10v4.5H6V10H1.5V6H6z';
-      break;
-  }
-  path.setAttribute('d', d);
-  svg.appendChild(path);
+  // Painted emblem artwork (72x72 webp, ~1-3 KB each)
+  const img = document.createElementNS(ns, 'image');
+  img.setAttribute('href', `/art/emblems/${pal.name.toLowerCase()}.webp`);
+  img.setAttribute('width', '24');
+  img.setAttribute('height', '24');
+  img.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  svg.appendChild(img);
   return svg;
 }

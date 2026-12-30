@@ -1,6 +1,7 @@
 // Public player profile page (/players/:name).
 
 import { api } from '../api';
+import { accountSeatIndex, createEmblemImg, mapBannerUrl, mapDisplayName } from '../art';
 import { navigate, navLink } from '../router';
 import { clear, el, formatRelativeTime } from '../ui';
 
@@ -30,7 +31,8 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
           { class: 'stack-xs' },
           el(
             'div',
-            { class: 'row-gap-xs' },
+            { class: 'row-gap-xs wrap' },
+            createEmblemImg(accountSeatIndex(acc.id), 32),
             el('h1', null, acc.name),
             el('span', { class: 'badge badge-class' }, acc.class || 'script'),
             acc.priority
@@ -68,15 +70,30 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
               { class: 'list-row' },
               el(
                 'div',
-                { class: 'list-row-main' },
+                { class: 'row-gap list-row-thumb-wrap' },
+                m.map
+                  ? el('img', {
+                      src: mapBannerUrl(m.map),
+                      alt: mapDisplayName(m.map),
+                      width: '68',
+                      height: '42',
+                      loading: 'lazy',
+                      decoding: 'async',
+                      class: 'mini-map-thumb',
+                    })
+                  : null,
                 el(
                   'div',
-                  { class: 'row-gap-xs' },
-                  place ? el('span', { class: place === 1 ? 'badge badge-accent' : 'badge badge-muted' }, `#${place}`) : null,
-                  el('strong', null, m.map ? `${m.map} (${m.players ?? '?'}p)` : `Match ${id}`),
-                  m.points !== undefined ? el('span', { class: 'mono muted-sm' }, `${m.points} pts`) : null
-                ),
-                el('div', { class: 'muted-xs' }, formatRelativeTime(m.ended_at ?? m.started_at ?? m.created_at))
+                  { class: 'list-row-main' },
+                  el(
+                    'div',
+                    { class: 'row-gap-xs wrap' },
+                    place ? el('span', { class: place === 1 ? 'badge badge-accent' : 'badge badge-muted' }, `#${place}`) : null,
+                    el('strong', null, m.map ? `${mapDisplayName(m.map)} (${m.players ?? '?'}p)` : `Match ${id}`),
+                    m.points !== undefined ? el('span', { class: 'mono muted-sm' }, `${m.points} pts`) : null
+                  ),
+                  el('div', { class: 'muted-xs' }, formatRelativeTime(m.ended_at ?? m.started_at ?? m.created_at))
+                )
               ),
               id
                 ? el(

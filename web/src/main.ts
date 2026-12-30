@@ -34,13 +34,25 @@ const mobileMenuBtn = el(
   'Menu'
 );
 
+const brandLink = navLink('/', '', 'brand');
+const logoImg = el('img', {
+  src: '/art/logo.webp',
+  alt: '',
+  width: '28',
+  height: '28',
+  decoding: 'async',
+  class: 'brand-logo',
+  'aria-hidden': 'true',
+});
+brandLink.append(logoImg, el('span', null, 'AutomataRising'));
+
 const headerEl = el(
   'header',
   { class: 'site-header' },
   el(
     'div',
     { class: 'header-inner' },
-    navLink('/', 'AutomataRising', 'brand'),
+    brandLink,
     mobileMenuBtn,
     navLinksWrap
   )

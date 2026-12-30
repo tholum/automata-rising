@@ -296,6 +296,7 @@ export interface TestResponse {
   result?: MatchResult;
   match_id?: string;
   replay?: string;
+  replay_omitted?: string;
   frames?: Frame[];
   header?: ReplayHeader;
   logs?: Array<LogEntry | string>;

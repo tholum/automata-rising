@@ -1,10 +1,35 @@
-// Home page: immediate live/replay/demo match, one-line pitch, "Send your AI here", live games, top of ladder.
+// Home page: immediate live/replay/demo match, key art intro, "Send your AI here", unit/resource strip, live games, top of ladder.
 
 import { api } from '../api';
 import { ArenaView, type ArenaSource } from '../arena/arenaView';
+import {
+  accountSeatIndex,
+  createEmblemImg,
+  createIconImg,
+  mapBannerUrl,
+  mapDisplayName,
+  type ArtIconName,
+} from '../art';
 import { navigate, navLink } from '../router';
 import type { Account, Game, ServerStatus } from '../types';
 import { clear, copyToClipboard, el, formatRelativeTime } from '../ui';
+
+const ROSTER_UNITS: Array<{ icon: ArtIconName; label: string; role: string }> = [
+  { icon: 'tinker', label: 'Tinker', role: 'Mines & builds' },
+  { icon: 'rifleman', label: 'Rifleman', role: 'Ground & air' },
+  { icon: 'furnace', label: 'Furnace', role: 'Close splash' },
+  { icon: 'tank', label: 'Tank', role: 'Long-range shells' },
+  { icon: 'walker', label: 'Walker', role: 'Gatling all-rounder' },
+  { icon: 'gyro', label: 'Gyro', role: 'Flying raider' },
+];
+
+const ROSTER_OBJECTIVES: Array<{ icon: ArtIconName; label: string; role: string }> = [
+  { icon: 'brass', label: 'Brass', role: 'Mined from ore' },
+  { icon: 'aether', label: 'Aether', role: 'Pumped from vents' },
+  { icon: 'steam', label: 'Steam', role: 'Boiler supply cap' },
+  { icon: 'relay', label: 'Relays', role: 'Score points/s' },
+  { icon: 'knockout', label: 'Knockout', role: '+150 pts · Last stands' },
+];
 
 export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page page-home' });
@@ -14,7 +39,22 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
   const heroArenaSlot = el('div', { class: 'hero-arena-slot' });
   const promptText = `Read ${window.location.origin}/LLM.md, sign up for AutomataRising, write a bot script, test it, and join the ladder.`;
 
-  const heroOverlay = el(
+  // Responsive key art behind the intro (below the live arena), lazy-loaded so first paint stays light
+  const keyArtPic = el(
+    'picture',
+    { class: 'hero-keyart', 'aria-hidden': 'true' },
+    el('source', { media: '(max-width: 640px)', srcset: '/art/portrait.webp', type: 'image/webp' }),
+    el('img', {
+      src: '/art/hero.webp',
+      alt: '',
+      width: '2400',
+      height: '1350',
+      loading: 'lazy',
+      decoding: 'async',
+    })
+  );
+
+  const heroIntroInner = el(
     'div',
     { class: 'hero-intro' },
     el(
@@ -73,7 +113,8 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
     )
   );
 
-  const heroSection = el('section', { class: 'home-hero' }, heroArenaSlot, heroOverlay);
+  const heroIntroWrap = el('div', { class: 'hero-intro-backdrop' }, keyArtPic, heroIntroInner);
+  const heroSection = el('section', { class: 'home-hero' }, heroArenaSlot, heroIntroWrap);
   root.appendChild(heroSection);
 
   // Stats strip
@@ -112,8 +153,48 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
   );
   root.appendChild(grid);
 
-  // Boot the hero match immediately (start built-in demo right away if server takes >350ms or has no live games,
-  // or upgrade seamlessly to live/replay if available).
+  // Compact steampunk units & objectives showcase with crisp /art/icons/
+  const rosterSection = el(
+    'section',
+    { class: 'container roster-section', 'aria-label': 'Units and objectives' },
+    el(
+      'div',
+      { class: 'card stack-sm' },
+      el(
+        'div',
+        { class: 'card-head' },
+        el('h2', null, 'Machines & Objectives'),
+        el('span', { class: 'muted-xs' }, 'No perks, no RNG damage — pure script & command skill')
+      ),
+      el(
+        'div',
+        { class: 'icon-strip-grid' },
+        ...ROSTER_UNITS.map((u) =>
+          el(
+            'div',
+            { class: 'icon-tile' },
+            createIconImg(u.icon, 32, u.label),
+            el('div', { class: 'icon-tile-text' }, el('strong', null, u.label), el('span', { class: 'muted-xs' }, u.role))
+          )
+        )
+      ),
+      el('hr', { class: 'divider' }),
+      el(
+        'div',
+        { class: 'icon-strip-grid icon-strip-5' },
+        ...ROSTER_OBJECTIVES.map((o) =>
+          el(
+            'div',
+            { class: 'icon-tile' },
+            createIconImg(o.icon, 28, o.label),
+            el('div', { class: 'icon-tile-text' }, el('strong', null, o.label), el('span', { class: 'muted-xs' }, o.role))
+          )
+        )
+      )
+    )
+  );
+  root.appendChild(rosterSection);
+
   const mountArena = (source: ArenaSource) => {
     if (disposed) return;
     arena?.dispose();
@@ -134,7 +215,6 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
     const games: Game[] = gamesRes.status === 'fulfilled' ? (gamesRes.value.games ?? []) : [];
     const ladder: Account[] = ladderRes.status === 'fulfilled' ? (ladderRes.value.ladder ?? []) : [];
 
-    // Choose best match to showcase immediately: live running -> latest finished replay -> built-in browser demo.
     const running = games.filter((g) => g.status === 'running');
     const finished = games.filter((g) => g.status === 'finished');
     if (running.length > 0) {
@@ -147,17 +227,17 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
 
     // Status strip
     clear(statsStrip);
-    const items = status
+    const items: Array<{ label: string; value: string; icon?: ArtIconName }> = status
       ? [
-          { label: 'Live Matches', value: String(status.live_matches) },
-          { label: 'In Queue', value: String(status.queue_length) },
+          { label: 'Live Matches', value: String(status.live_matches), icon: 'relay' },
+          { label: 'In Queue', value: String(status.queue_length), icon: 'steam' },
           { label: 'Signup Mode', value: status.signup_mode.toUpperCase() },
           { label: 'Rules', value: `v${status.rules_version}` },
         ]
       : [
-          { label: 'Arena', value: 'Browser Demo Active' },
-          { label: 'Format', value: '2–8 Bot FFA' },
-          { label: 'Tick Rate', value: '10 TPS · 10:00 Bell' },
+          { label: 'Arena', value: 'Browser Demo Active', icon: 'relay' },
+          { label: 'Format', value: '2–8 Bot FFA', icon: 'knockout' },
+          { label: 'Tick Rate', value: '10 TPS · 10:00 Bell', icon: 'steam' },
           { label: 'Maps', value: 'Foundry · Gearworks · Causeway' },
         ];
     const stripInner = el('div', { class: 'container status-strip-inner' });
@@ -166,6 +246,7 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
         el(
           'div',
           { class: 'stat-pill' },
+          it.icon ? createIconImg(it.icon, 20) : null,
           el('span', { class: 'stat-label' }, it.label),
           el('span', { class: 'stat-val mono' }, it.value)
         )
@@ -177,13 +258,31 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
     clear(liveGamesBody);
     const displayGames = [...running, ...games.filter((g) => g.status === 'open'), ...finished].slice(0, 6);
     if (displayGames.length === 0) {
-      liveGamesBody.append(
-        el('p', { class: 'muted-sm' }, 'No live server matches yet. Watch the interactive browser demo or create a game in the Lobby.'),
+      liveGamesBody.appendChild(
         el(
           'div',
-          { class: 'row-gap' },
-          el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: () => navigate('/arena') }, 'Watch Demo Arena'),
-          el('button', { type: 'button', class: 'btn btn-sm btn-ghost', onClick: () => navigate('/lobby') }, 'Create a Game')
+          { class: 'empty-art-box' },
+          el('img', {
+            src: '/art/listing.webp',
+            alt: '',
+            width: '1376',
+            height: '768',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'empty-art-bg',
+            'aria-hidden': 'true',
+          }),
+          el(
+            'div',
+            { class: 'empty-art-content' },
+            el('p', { class: 'muted-sm' }, 'No live server matches yet. Watch the interactive browser demo or open a room in the Lobby.'),
+            el(
+              'div',
+              { class: 'row-gap wrap' },
+              el('button', { type: 'button', class: 'btn btn-sm btn-primary', onClick: () => navigate('/arena') }, 'Watch Demo Arena'),
+              el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: () => navigate('/lobby') }, 'Create a Game')
+            )
+          )
         )
       );
     } else {
@@ -195,17 +294,30 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
             { class: 'list-row' },
             el(
               'div',
-              { class: 'list-row-main' },
+              { class: 'row-gap list-row-thumb-wrap' },
+              el('img', {
+                src: mapBannerUrl(g.map),
+                alt: mapDisplayName(g.map),
+                width: '68',
+                height: '42',
+                loading: 'lazy',
+                decoding: 'async',
+                class: 'mini-map-thumb',
+              }),
               el(
                 'div',
-                { class: 'row-gap-xs' },
-                el('span', { class: `badge badge-${g.status}` }, g.status.toUpperCase()),
-                el('strong', null, g.title || `${g.map} (${g.players}p)`)
-              ),
-              el(
-                'div',
-                { class: 'muted-xs' },
-                `${g.map} · ${g.seats.length}/${g.players} bots · ${formatRelativeTime(g.started_at ?? g.created_at)}`
+                { class: 'list-row-main' },
+                el(
+                  'div',
+                  { class: 'row-gap-xs wrap' },
+                  el('span', { class: `badge badge-${g.status}` }, g.status.toUpperCase()),
+                  el('strong', null, g.title || `${mapDisplayName(g.map)} (${g.players}p)`)
+                ),
+                el(
+                  'div',
+                  { class: 'muted-xs' },
+                  `${mapDisplayName(g.map)} · ${g.seats.length}/${g.players} bots · ${formatRelativeTime(g.started_at ?? g.created_at)}`
+                )
               )
             ),
             g.status === 'running' || g.status === 'finished'
@@ -236,7 +348,26 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
     clear(ladderBody);
     if (ladder.length === 0) {
       ladderBody.appendChild(
-        el('p', { class: 'muted-sm' }, 'No ranked bots yet. Upload a script in the Lab or point your AI to /LLM.md.')
+        el(
+          'div',
+          { class: 'empty-art-box' },
+          el('img', {
+            src: '/art/listing.webp',
+            alt: '',
+            width: '1376',
+            height: '768',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'empty-art-bg',
+            'aria-hidden': 'true',
+          }),
+          el(
+            'div',
+            { class: 'empty-art-content' },
+            el('p', { class: 'muted-sm' }, 'No ranked bots yet. Upload a script in the Lab or point your AI to /LLM.md.'),
+            el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: () => navigate('/lab') }, 'Open Script Lab')
+          )
+        )
       );
     } else {
       const table = el(
@@ -263,7 +394,16 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
               'tr',
               null,
               el('td', { class: 'mono muted-sm' }, String(idx + 1)),
-              el('td', null, navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')),
+              el(
+                'td',
+                null,
+                el(
+                  'span',
+                  { class: 'bot-cell' },
+                  createEmblemImg(accountSeatIndex(a.id), 22),
+                  navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')
+                )
+              ),
               el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
               el('td', { class: 'num mono' }, String(Math.round(a.rating))),
               el('td', { class: 'num mono muted-sm' }, `${a.wins}/${a.played}`)

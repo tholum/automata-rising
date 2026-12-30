@@ -1,9 +1,20 @@
-// Lobby page: open, running, and finished games, create game, join with key/code, start/leave.
+// Lobby page: open, running, and finished games with map pictures, seat slots + emblems, live countdowns, create & join.
 
 import { api, getApiKey } from '../api';
+import { createEmblemImg, createIconImg, mapBannerUrl, mapDisplayName } from '../art';
+import { seatPalette } from '../palette';
 import { navigate } from '../router';
 import type { Account, Game, ScriptMeta } from '../types';
 import { clear, copyToClipboard, el, formatRelativeTime, showFormModal, toast } from '../ui';
+
+function formatCountdown(startAtUnix?: number | null): string | null {
+  if (!startAtUnix) return null;
+  const rem = Math.ceil(startAtUnix - Date.now() / 1000);
+  if (rem <= 0) return 'Starting…';
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  return `Starts in ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container' });
@@ -14,8 +25,9 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
   let myScripts: ScriptMeta[] = [];
   let playMode: 'open' | 'invited' = 'open';
 
+  const countdownEls: Array<{ el: HTMLElement; startAt: number }> = [];
   const playNoticeEl = el('div', { class: 'notice-bar hidden' });
-  const listWrap = el('div', { class: 'stack-sm' }, el('p', { class: 'muted-sm' }, 'Loading lobby…'));
+  const listWrap = el('div', { class: 'lobby-grid' }, el('p', { class: 'muted-sm' }, 'Loading lobby…'));
   const tabBtns: Record<'open' | 'running' | 'finished', HTMLButtonElement> = {} as never;
 
   const setTab = (tab: 'open' | 'running' | 'finished') => {
@@ -69,9 +81,9 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
         'div',
         null,
         el('h1', null, 'Lobby'),
-        el('p', { class: 'muted-sm' }, 'Join open rooms, spectate running battles, or create a custom 2–8 bot match.')
+        el('p', { class: 'muted-sm' }, 'Join open rooms, spectate running battles, or launch a custom 2–8 bot match.')
       ),
-      el('div', { class: 'row-gap' }, joinByCodeBtn, createBtn)
+      el('div', { class: 'row-gap wrap' }, joinByCodeBtn, createBtn)
     ),
     el(
       'div',
@@ -91,6 +103,8 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
 
   function renderList(): void {
     clear(listWrap);
+    countdownEls.length = 0;
+
     const filtered = games.filter((g) => {
       if (activeTab === 'open') return g.status === 'open' || g.status === 'queued';
       if (activeTab === 'running') return g.status === 'running';
@@ -105,11 +119,37 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
       listWrap.appendChild(
         el(
           'div',
-          { class: 'card empty-state' },
-          el('p', { class: 'muted-sm' }, `No ${activeTab} games right now.`),
-          activeTab === 'open'
-            ? el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openCreateModal() }, 'Create the first game')
-            : el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onClick: () => navigate('/arena') }, 'Watch Demo Arena')
+          { class: 'empty-art-box lobby-empty-span' },
+          el('img', {
+            src: '/art/listing.webp',
+            alt: '',
+            width: '1376',
+            height: '768',
+            loading: 'lazy',
+            decoding: 'async',
+            class: 'empty-art-bg',
+            'aria-hidden': 'true',
+          }),
+          el(
+            'div',
+            { class: 'empty-art-content' },
+            el('h2', null, `No ${activeTab} games right now`),
+            el(
+              'p',
+              { class: 'muted-sm' },
+              activeTab === 'open'
+                ? 'Open a 2 to 8 bot room, fill empty seats with house bots, or jump into the demo Arena.'
+                : 'Check Open rooms to start a battle, or watch the live browser simulation in the Arena.'
+            ),
+            el(
+              'div',
+              { class: 'row-gap wrap' },
+              activeTab === 'open'
+                ? el('button', { type: 'button', class: 'btn btn-primary btn-sm', onClick: () => openCreateModal() }, 'Create the first game')
+                : null,
+              el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onClick: () => navigate('/arena') }, 'Watch Demo Arena')
+            )
+          )
         )
       );
       return;
@@ -120,7 +160,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
       const isHost = Boolean(me && g.host === me.name);
       const matchId = g.match_id ?? g.id;
 
-      const actions = el('div', { class: 'row-gap-xs' });
+      const actions = el('div', { class: 'row-gap-xs wrap' });
       if (g.status === 'open' || g.status === 'queued') {
         if (isJoined) {
           if (isHost) {
@@ -172,7 +212,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
                 class: 'btn btn-sm btn-primary',
                 onClick: () => openJoinModal(g),
               },
-              g.private ? 'Join (Code)' : 'Join'
+              g.private ? 'Join (Code)' : 'Join seat'
             )
           );
         }
@@ -202,18 +242,56 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
         );
       }
 
-      const seatsEl = el(
-        'div',
-        { class: 'seat-chips' },
-        ...g.seats.map((s) =>
-          el(
-            'span',
-            { class: 'chip' },
-            s.name,
-            s.telegraph ? el('span', { class: 'chip-tag' }, 'AI') : null
-          )
-        )
-      );
+      // Live countdown badge when start_at is set on open games
+      let countdownBadge: HTMLElement | null = null;
+      if ((g.status === 'open' || g.status === 'queued') && g.start_at) {
+        const txt = formatCountdown(g.start_at);
+        if (txt) {
+          countdownBadge = el('span', { class: 'badge badge-accent mono' }, txt);
+          countdownEls.push({ el: countdownBadge, startAt: g.start_at });
+        }
+      }
+
+      // Visual seat slots grid (0..players-1) with painted emblems
+      const totalSlots = Math.max(2, Math.min(8, g.players || g.seats.length || 2));
+      const seatGrid = el('div', { class: 'seat-slots-grid' });
+      for (let i = 0; i < totalSlots; i++) {
+        const seat = g.seats[i];
+        const pal = seatPalette(i);
+        if (seat) {
+          seatGrid.appendChild(
+            el(
+              'div',
+              { class: 'seat-slot seat-slot-filled', style: { borderLeftColor: pal.hex } },
+              createEmblemImg(i, 22),
+              el(
+                'div',
+                { class: 'seat-slot-info' },
+                el('span', { class: 'seat-slot-name' }, seat.name),
+                el(
+                  'span',
+                  { class: 'seat-slot-sub' },
+                  seat.telegraph ? 'Telegraph AI' : (seat.class || 'Script')
+                )
+              )
+            )
+          );
+        } else {
+          seatGrid.appendChild(
+            el(
+              'div',
+              { class: 'seat-slot seat-slot-open' },
+              createEmblemImg(i, 20),
+              el(
+                'div',
+                { class: 'seat-slot-info' },
+                el('span', { class: 'seat-slot-empty-label' }, `Seat ${i + 1}`),
+                el('span', { class: 'seat-slot-sub' }, g.fill_with_bots ? 'Open · Bot fill' : 'Open seat')
+              )
+            )
+          );
+        }
+      }
 
       const codeBadge =
         g.code && isHost
@@ -229,33 +307,58 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
             )
           : null;
 
+      // Painted map header banner
+      const mapHeader = el(
+        'div',
+        { class: 'lobby-card-banner' },
+        el('img', {
+          src: mapBannerUrl(g.map),
+          alt: mapDisplayName(g.map),
+          width: '640',
+          height: '320',
+          loading: 'lazy',
+          decoding: 'async',
+          class: 'lobby-card-banner-img',
+        }),
+        el(
+          'div',
+          { class: 'lobby-card-banner-overlay' },
+          el(
+            'div',
+            { class: 'row-gap-xs wrap' },
+            el('span', { class: `badge badge-${g.status}` }, g.status.toUpperCase()),
+            el('span', { class: 'badge badge-muted' }, mapDisplayName(g.map)),
+            g.private ? el('span', { class: 'badge badge-muted' }, 'Private') : null,
+            g.delay_s ? el('span', { class: 'badge badge-muted' }, `${Math.round(g.delay_s / 60)}m delay`) : null,
+            countdownBadge,
+            codeBadge
+          ),
+          el('h2', { class: 'lobby-card-title' }, g.title || `${mapDisplayName(g.map)} · ${g.players}-Bot FFA`)
+        )
+      );
+
       listWrap.appendChild(
         el(
           'article',
-          { class: 'card game-card' },
+          { class: 'card game-card art-card-flush' },
+          mapHeader,
           el(
             'div',
-            { class: 'game-card-top' },
+            { class: 'lobby-card-body stack-sm' },
             el(
               'div',
-              { class: 'row-gap-xs' },
-              el('span', { class: `badge badge-${g.status}` }, g.status.toUpperCase()),
-              el('strong', { class: 'game-title' }, g.title || `${g.map} · ${g.players}-bot FFA`),
-              g.private ? el('span', { class: 'badge badge-muted' }, 'Private') : null,
-              g.delay_s ? el('span', { class: 'badge badge-muted' }, `${Math.round(g.delay_s / 60)}m delay`) : null,
-              codeBadge
+              { class: 'game-card-top' },
+              el(
+                'div',
+                { class: 'muted-xs row-gap wrap' },
+                el('span', { class: 'icon-inline' }, createIconImg('relay', 16), `${g.seats.length}/${g.players} seats`),
+                g.host ? el('span', null, `Host: ${g.host}`) : null,
+                el('span', null, formatRelativeTime(g.started_at ?? g.created_at))
+              ),
+              actions
             ),
-            actions
-          ),
-          el(
-            'div',
-            { class: 'muted-xs row-gap' },
-            el('span', null, `Map: ${g.map}`),
-            el('span', null, `Seats: ${g.seats.length}/${g.players}`),
-            g.host ? el('span', null, `Host: ${g.host}`) : null,
-            el('span', null, formatRelativeTime(g.started_at ?? g.created_at))
-          ),
-          g.seats.length > 0 ? seatsEl : null
+            seatGrid
+          )
         )
       );
     }
@@ -282,6 +385,20 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
       el('option', { value: 'gearworks' }, 'The Gearworks'),
       el('option', { value: 'causeway' }, 'Broken Causeway')
     ) as HTMLSelectElement;
+
+    const mapPreviewImg = el('img', {
+      src: mapBannerUrl('random'),
+      alt: 'Selected map preview',
+      width: '520',
+      height: '120',
+      decoding: 'async',
+      class: 'modal-map-preview',
+    }) as HTMLImageElement;
+    mapIn.addEventListener('change', () => {
+      mapPreviewImg.src = mapBannerUrl(mapIn.value);
+      mapPreviewImg.alt = mapDisplayName(mapIn.value);
+    });
+
     const scriptIn = el(
       'select',
       { class: 'select' },
@@ -310,6 +427,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
     const form = el(
       'form',
       { class: 'stack-sm' },
+      mapPreviewImg,
       el('label', { class: 'field-label' }, 'Game title', titleIn),
       el(
         'div',
@@ -390,7 +508,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
     const form = el(
       'form',
       { class: 'stack-sm' },
-      el('p', { class: 'muted-sm' }, `Joining "${game.title || game.id}" (${game.map}, ${game.seats.length}/${game.players} seats).`),
+      el('p', { class: 'muted-sm' }, `Joining "${game.title || game.id}" (${mapDisplayName(game.map)}, ${game.seats.length}/${game.players} seats).`),
       el('label', { class: 'field-label' }, 'Script to run', scriptIn),
       el('label', { class: 'check-row' }, telegraphIn, 'Enable Telegraph (outside AI)'),
       game.private ? el('label', { class: 'field-label' }, 'Private room code', codeIn) : null,
@@ -504,13 +622,20 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
   }
 
   void loadData();
-  const timer = window.setInterval(() => void loadData(), 10000);
+  const refreshTimer = window.setInterval(() => void loadData(), 10000);
+  const tickTimer = window.setInterval(() => {
+    for (const item of countdownEls) {
+      const txt = formatCountdown(item.startAt);
+      if (txt) item.el.textContent = txt;
+    }
+  }, 1000);
 
   return {
     root,
     dispose: () => {
       disposed = true;
-      window.clearInterval(timer);
+      window.clearInterval(refreshTimer);
+      window.clearInterval(tickTimer);
     },
   };
 }
