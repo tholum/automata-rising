@@ -1,0 +1,162 @@
+use ar_proto::*;
+use ar_sandbox::*;
+fn map() -> MapInfo {
+    MapInfo {
+        map: MapKind::Foundry,
+        players: 2,
+        base_radius: 20.,
+        world_radius: 40.,
+        walls: vec![],
+        ores: vec![],
+        vents: vec![],
+        relays: vec![],
+    }
+}
+fn bot(source: &str) -> Bot {
+    Bot::new(source, 123, &map()).unwrap()
+}
+#[test]
+fn timeout() {
+    let mut bot = bot("function think(){while(true){}}");
+    for i in 1..=50 {
+        let s = bot.advance(Some(&View::default()), &[], None);
+        assert_eq!(s.fuel, FUEL_PER_TICK, "{i} {s:?}");
+        assert_eq!(s.complete, i == 50, "{i} {s:?}");
+        assert_eq!(s.error.is_some(), i == 50);
+    }
+}
+
+fn army() -> View {
+    View {
+        tick: 42,
+        steam_used: 59,
+        steam_cap: 60,
+        units: (1..=60)
+            .map(|id| UnitView {
+                id,
+                owner: 0,
+                kind: if id <= 5 {
+                    UnitKind::Tinker
+                } else {
+                    UnitKind::Rifleman
+                },
+                x: 0.,
+                y: -20.,
+                hp: 10.,
+                max_hp: 10.,
+                state: Some("idle".into()),
+                cooldown: Some(0),
+            })
+            .collect(),
+        ..View::default()
+    }
+}
+#[test]
+fn starter() {
+    let mut b = bot(include_str!("../../../bots/starter.js"));
+    let mut max = 0;
+    for _ in 0..100 {
+        let s = b.advance(Some(&army()), &[], None);
+        assert!(s.complete && s.error.is_none(), "{s:?}");
+        max = max.max(s.fuel);
+        assert!(matches!(&s.orders.last().unwrap().1,Order::Attack{units,..} if units.len()==55));
+    }
+    eprintln!("60-unit starter peak: {max} fuel");
+}
+
+fn call(b: &mut Bot, v: &View) -> (Vec<(u32, Order)>, Vec<String>, Option<String>, u64) {
+    let mut orders = vec![];
+    let mut logs = vec![];
+    let mut fuel = 0;
+    for _ in 0..MAX_SLICES {
+        let s = b.advance(Some(v), &[], None);
+        orders.extend(s.orders);
+        logs.extend(s.logs);
+        fuel += s.fuel;
+        if s.complete {
+            return (orders, logs, s.error, fuel);
+        }
+    }
+    panic!("failed to bound invocation");
+}
+#[test]
+fn delay_and_resume() {
+    let mut b=bot("function think(g) { g.mine(); let n=0; for(let i=0;i<1500;i++) n+=i; g.group('army').hold(); }");
+    let first = b.advance(Some(&army()), &[], None);
+    assert!(!first.complete && first.orders.len() == 1, "{first:?}");
+    assert_eq!(first.orders[0].0, 43);
+    let (orders, _, error, fuel) = call(&mut b, &View::default());
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(orders.len(), 1);
+    assert!(orders[0].0 >= 44 && orders[0].0 <= 44 + (fuel / FUEL_PER_TICK) as u32);
+    assert!(matches!(&orders[0].1,Order::Hold{units} if units.len()==55));
+}
+#[test]
+fn restart() {
+    let mut b = bot("let i=0; function think(g){ ++i; if (!g.tick) for(;;){} console.log(i); }");
+    assert!(call(&mut b, &View::default()).2.is_some());
+    assert_eq!(call(&mut b, &army()).1, ["1"]);
+}
+#[test]
+fn deterministic_and_isolated() {
+    let script="function think(){console.log(typeof Date,typeof performance,typeof fetch,typeof require,Math.random());}";
+    let mut a = bot(script);
+    let mut b = bot(script);
+    let mut c = Bot::new(script, 124, &map()).unwrap();
+    for _ in 0..3 {
+        let one = call(&mut a, &army());
+        assert!(one.1[0].starts_with("undefined undefined undefined undefined "));
+        assert_eq!(one, call(&mut b, &army()));
+        assert_ne!(one.1, call(&mut c, &army()).1);
+    }
+}
+#[test]
+fn hostile_scripts() {
+    for script in [
+        "function think(){new Uint8Array(8 * 1024 * 1024)}",
+        "function think(){return think()}",
+        "function think(){/^(a+)+$/.test('a'.repeat(100)+'b')}",
+        "function think(){let a=[];for(;;)a.push(new ArrayBuffer(65536))}",
+    ] {
+        let (_, _, error, fuel) = call(&mut bot(script), &army());
+        assert!(
+            error.is_some() && fuel <= MAX_SLICES as u64 * FUEL_PER_TICK,
+            "{script} {error:?} {fuel}"
+        );
+    }
+    let mut b = bot("function think(g){for(;;){console.log('X'.repeat(10000));g.resign()}}");
+    for _ in 0..MAX_SLICES {
+        let s = b.advance(Some(&army()), &[], None);
+        assert!(s.orders.len() <= 32 && s.logs.len() <= 4 && s.logs.iter().all(|l| l.len() <= 512));
+        if s.complete {
+            break;
+        }
+    }
+}
+#[test]
+fn lines() {
+    let e = Bot::new("function think(){\nlet x=;\n}", 1, &map())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("bot.js:2"), "{e}");
+    let e = call(&mut bot("function think(g){\ng.build('bogus')\n}"), &army())
+        .2
+        .unwrap();
+    assert!(e.contains("bot.js:2"), "{e}");
+}
+#[test]
+fn commands() {
+    let groups = [GroupOrder {
+        group: "army".into(),
+        action: "attack".into(),
+        at: Some(At::Xy([5., 4.])),
+        count: None,
+    }];
+    let mut b = bot("function think(g){console.log(g.memo.goal);g.obey()}");
+    let s = b.advance(Some(&army()), &groups, Some(r#"{"goal":7}"#));
+    assert_eq!(s.logs, ["7"]);
+    assert!(
+        matches!(&s.orders[0].1,Order::Attack{units,x,y} if units.len()==55 && (*x,*y)==(5.,4.))
+    );
+}
