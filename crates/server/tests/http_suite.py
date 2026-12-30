@@ -220,6 +220,50 @@ class Integration(unittest.TestCase):
         self.call("status", ip="2001:db8::2", status=403)
         self.assertTrue(self.call("admin/audit")["audit"])
 
+    def test_revoked_sockets_and_quotas(self):
+        s = self.s
+        s.settings(test_limit=100)
+        headers = requests.get(s.base + "/").headers
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        key = self.signup("alpha")
+        gid = self.call("games", key, {"players": 2, "fill_with_bots": True, "start_after_s": 0, **TELE})["id"]
+        s.wait(gid)
+
+        def closed(ws):
+            try:
+                for _ in range(20):
+                    if not ws.recv():
+                        return True
+            except (websocket.WebSocketException, OSError) as e:
+                return not isinstance(e, websocket.WebSocketTimeoutException)
+            return False
+
+        ws = s.socket(gid, key)
+        self.assertTrue(ws.recv())
+        key = self.call("me/rotate-key", key, {})["key"]
+        self.assertTrue(closed(ws))
+        ws = s.socket(gid, key)
+        self.assertTrue(ws.recv())
+        s.call("admin/accounts/bulk", body={"action": "disable", "dry_run": False, "ids": [self.call("me", key)["id"]]})
+        self.assertTrue(closed(ws))
+
+        key = self.signup("bravo")
+        for i in range(10):
+            self.call(f"scripts/s{i}", key, method="PUT", data="ok")
+        self.call("scripts/s10", key, method="PUT", data="ok", status=409)
+        self.call("scripts/s0", key, method="PUT", data="again")
+        key = self.signup("charlie")
+        for i in range(4):
+            self.call(f"scripts/s{i}", key, method="PUT", data="x" * 262144)
+        self.call("scripts/s4", key, method="PUT", data="x", status=409)
+        self.call("scripts/s3", key, method="PUT", data="x" * 262144)
+        s.stop()
+        with unittest.mock.patch.dict(os.environ, {"AR_DB_MB": "1"}):
+            s.start()
+        self.call("scripts/s3", key, method="PUT", data="x", status=503)
+        self.call("signup", body={"name": "delta"}, status=503)
+        self.call("scripts/s3", key, method="DELETE")
+
     def test_worker_and_restart(self):
         s = self.s
         a, b = self.signup("alpha"), self.signup("bravo")

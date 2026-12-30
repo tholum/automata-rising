@@ -173,7 +173,10 @@ impl Core {
         };
         l.input.try_send(msg).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => limited(),
-            _ => Error(409, "The match is over. Its result is in the last view.".into()),
+            _ => Error(
+                409,
+                "The match is over. Its result is in the last view.".into(),
+            ),
         })?;
         l.used[i] += size;
         Ok(json!({"ok":true,"beat":current}))
@@ -509,6 +512,7 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
                 "Use 1 to 32 letters, digits, hyphens or underscores for the slot.",
             );
         }
+        app.lock().unwrap().script_room(id, s, source.len())?;
         None
     } else {
         let vs = b["vs"]
@@ -595,6 +599,8 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             return fail(422, "Script check failed. Check the source.");
         }
         let c = app.lock().unwrap();
+        // Again under the lock that stores it: other uploads may have finished.
+        c.script_room(id, s, source.len())?;
         let t = now();
         c.db.execute(
             "insert or replace into scripts values(?,?,?,?)",
@@ -731,7 +737,7 @@ impl Drop for SocketSlot {
 }
 pub fn socket(
     app: App,
-    (ip, user): (IpAddr, Option<i64>),
+    (ip, user, digest): (IpAddr, Option<i64>, String),
     id: &str,
     kind: &str,
     mut ws: WebSocketUpgrade,
@@ -745,19 +751,13 @@ pub fn socket(
     }
     let l = c.live.get(id).ok_or_else(missing)?;
     let delay = g.delay_s;
+    let private = g.private;
     let views = if kind == "play" {
         Some(c.views(id, user, level(q)?)?)
     } else {
         None
     };
-    if protocol.starts_with("ar_")
-        && user.is_some()
-        && c.db.query_row(
-            "select exists(select 1 from accounts where id=? and key_hash=? and not disabled)",
-            params![user, hash(&protocol)],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
+    if protocol.starts_with("ar_") && user.is_some() && c.key_valid(user, &hash(&protocol))? {
         ws = ws.protocols([protocol])
     }
     let stream = l.stream.subscribe();
@@ -776,10 +776,11 @@ pub fn socket(
         .max_frame_size(2048)
         .on_upgrade(move |socket| async move {
             let _guard = slot;
+            let access = (private && user.is_some()).then(|| (user, digest.clone()));
             if let Some(rx) = views {
-                let _ = play(socket, app, user, &id, rx).await;
+                let _ = play(socket, app, (user, digest), &id, rx).await;
             } else {
-                let _ = watch_game(socket, app, &id, delay, stream).await;
+                let _ = watch_game(socket, app, access, &id, delay, stream).await;
             }
         }))
 }
@@ -794,7 +795,7 @@ async fn write(socket: &mut WebSocket, msg: &str) -> anyhow::Result<()> {
 async fn play(
     mut socket: WebSocket,
     app: App,
-    user: Option<i64>,
+    (user, digest): (Option<i64>, String),
     id: &str,
     mut rx: watch::Receiver<V>,
 ) -> anyhow::Result<()> {
@@ -802,13 +803,20 @@ async fn play(
     loop {
         tokio::select! {
         result=rx.changed()=>{
-        result?;let v=rx.borrow_and_update().clone();
+        result?;
+        // A rotated key or a disabled account loses its open sockets too.
+        if !app.lock().unwrap().key_valid(user,&digest).is_ok_and(|v|v){return Ok(())}
+        let v=rx.borrow_and_update().clone();
         if !v.is_null(){write(&mut socket,&v.to_string()).await?}
         }
         msg=socket.recv()=>match msg{
         Some(Ok(Message::Text(s)))=>{
         let b=serde_json::from_str(&s)?;
-        let result=app.lock().unwrap().orders(id,user,b,s.len());
+        let result={
+        let mut c=app.lock().unwrap();
+        if !c.key_valid(user,&digest).is_ok_and(|v|v){return Ok(())}
+        c.orders(id,user,b,s.len())
+        };
         if let Err(e)=result{write(&mut socket,&json!({"error":{"code":"orders","message":e.1}}).to_string()).await?}
         }
         Some(Ok(Message::Ping(_)|Message::Pong(_)))=>(),
@@ -820,6 +828,7 @@ async fn play(
 async fn watch_game(
     mut socket: WebSocket,
     app: App,
+    access: Option<(Option<i64>, String)>,
     id: &str,
     delay: u32,
     mut rx: broadcast::Receiver<Arc<String>>,
@@ -857,7 +866,13 @@ async fn watch_game(
     }
     loop {
         tokio::select! {
-        m=rx.recv()=>{let msg=m?;if !msg.is_empty(){write(&mut socket,&msg).await?}},
+        m=rx.recv()=>{
+        let msg=m?;
+        // Private matches only: the key that opened them must still be good.
+        if let Some((user,digest))=&access{
+        if !app.lock().unwrap().key_valid(*user,digest).is_ok_and(|v|v){return Ok(())}
+        }
+        if !msg.is_empty(){write(&mut socket,&msg).await?}},
         m=socket.recv()=>if !matches!(m,Some(Ok(Message::Ping(_)|Message::Pong(_)))){return Ok(())}
         }
     }

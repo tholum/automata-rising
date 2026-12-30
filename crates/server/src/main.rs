@@ -43,6 +43,13 @@ type QueryMap = HashMap<String, String>;
 struct Error(u16, String);
 const INVITE_REQUIRED:&str = "An invite is required to play. POST /api/v1/me/invite with your account key and JSON {\"key\":\"...\"}. Look for #key=... in the link you were given.";
 const INVITE_HINT:&str = " Look for #key=... in the link you were given. Send it as invite at signup or key to /api/v1/me/invite.";
+// A second barrier behind text-only rendering: no inline or foreign scripts,
+// no framing. The match viewer needs WebAssembly and blob textures.
+const BROWSER_RULES: [(&str, &str); 3] = [
+    ("content-security-policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    ("x-frame-options", "DENY"),
+    ("strict-transport-security", "max-age=31536000"),
+];
 fn fail<T>(status: u16, msg: &str) -> Result<T> {
     Err(Error(status, msg.into()))
 }
@@ -198,6 +205,7 @@ struct Core {
     worker: PathBuf,
     replays: PathBuf,
     cap: u64,
+    db_cap: i64,
     tests: usize,
     maintenance: i64,
     ladder_next: i64,
@@ -248,6 +256,10 @@ impl Core {
             .parse::<u64>()?
             .checked_mul(1048576)
             .ok_or_else(|| anyhow::anyhow!("invalid AR_REPLAY_MB"))?;
+        let db_cap = env("AR_DB_MB", "1024")
+            .parse::<i64>()?
+            .checked_mul(1048576)
+            .ok_or_else(|| anyhow::anyhow!("invalid AR_DB_MB"))?;
         runner::prepare_replays(&replays, cap)?;
         let mut core = Self {
             db,
@@ -270,6 +282,7 @@ impl Core {
             worker: env("AR_WORKER", "target/release/ar-worker").into(),
             replays,
             cap,
+            db_cap,
             tests: 0,
             maintenance: 0,
             ladder_next: 0,
@@ -372,6 +385,10 @@ async fn handler(
     };
     res.headers_mut()
         .insert("cache-control", "no-store".parse().unwrap());
+    for (name, value) in BROWSER_RULES {
+        res.headers_mut()
+            .insert(name, axum::http::HeaderValue::from_static(value));
+    }
     res
 }
 async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> {
@@ -399,6 +416,7 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
     let key = header(req.headers(), "authorization")
         .strip_prefix("Bearer ")
         .unwrap_or(&ws);
+    let digest = hash(key);
     let (user, admin) =
         app.lock()
             .unwrap()
@@ -494,7 +512,7 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
         let upgrade = WebSocketUpgrade::from_request_parts(&mut head, &())
             .await
             .map_err(|_| bad("Connect using WebSocket."))?;
-        return runner::socket(app, (ip, user), id, kind, upgrade, ws, &q);
+        return runner::socket(app, (ip, user, digest), id, kind, upgrade, ws, &q);
     }
     runner::api(app, verb, route, user, &q, b, raw).await
 }

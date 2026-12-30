@@ -1,6 +1,8 @@
 use super::*;
 pub const PROFILE: &str =
     "id,name,description,model,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+const MAX_SLOTS: usize = 10;
+const MAX_ACCOUNT_SOURCE: usize = 1024 * 1024;
 pub fn name_ok(s: &str, min: usize) -> bool {
     (min..=32).contains(&s.len())
         && s.bytes()
@@ -98,6 +100,7 @@ impl Core {
                 }
             }
         }
+        self.storage_room()?;
         let key = format!("ar_{}", token());
         let tx = self.db.transaction()?;
         tx.execute("insert into accounts(name,key_hash,description,model,priority,ip,created_at) values(?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"model",128)?,priority.unwrap_or(false),ip.to_string(),now()])?;
@@ -191,6 +194,7 @@ impl Core {
                 json!({"text":self.db.query_row("select notebook from accounts where id=?",[auth(user)?],|r|r.get::<_,String>(0))?})
             }
             ("PUT", ["notebook"]) => {
+                self.storage_room()?;
                 self.db.execute(
                     "update accounts set notebook=? where id=?",
                     params![field(b, "text", 32768)?, auth(user)?],
@@ -241,6 +245,43 @@ impl Core {
             _ => return Ok(None),
         };
         Ok(Some(out))
+    }
+    /// True while this key still belongs to an enabled account.
+    pub fn key_valid(&self, id: Option<i64>, digest: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "select exists(select 1 from accounts where id=? and key_hash=? and not disabled)",
+            )?
+            .query_row(params![id, digest], |r| r.get(0))?)
+    }
+    /// Refuse writes that strangers can repeat once the database is large.
+    /// Pages freed by deletions count as room again.
+    pub fn storage_room(&self) -> Result<()> {
+        let used: i64 = self.db.query_row(
+            "select (page_count-freelist_count)*page_size from pragma_page_count,pragma_freelist_count,pragma_page_size",
+            [],
+            |r| r.get(0),
+        )?;
+        if used >= self.db_cap {
+            return fail(503, "Storage is full. Ask the operator to clear space.");
+        }
+        Ok(())
+    }
+    pub fn script_room(&self, id: i64, slot: &str, len: usize) -> Result<()> {
+        self.storage_room()?;
+        let (slots, bytes): (usize, usize) = self.db.query_row(
+            "select count(*),coalesce(sum(octet_length(source)),0) from scripts where owner=? and slot<>?",
+            params![id, slot],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if slots >= MAX_SLOTS || bytes + len > MAX_ACCOUNT_SOURCE {
+            return fail(
+                409,
+                "Keep at most 10 script slots and 1 MiB of source. Delete a slot first.",
+            );
+        }
+        Ok(())
     }
     pub fn source(&self, id: i64, slot: &str) -> Result<String> {
         Ok(self.db.query_row(
