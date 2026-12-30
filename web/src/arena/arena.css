@@ -50,3 +50,23 @@
 @media (max-width: 640px) {
   .arena-shell.arena-embedded .arena-scoreboard.sb-compact { display: grid; grid-template-columns: 74px 74px; grid-auto-rows: 23px; width: 150px; }
 }
+
+/* who is winning */
+.win-meter { pointer-events: none; align-self: center; width: min(520px, 100%); display: flex; flex-direction: column; gap: 5px; padding: 6px 12px 8px; background: rgba(17, 13, 10, 0.84); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.win-label { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 0.92rem; line-height: 1.2; min-width: 0; }
+.win-name { font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.win-word { color: var(--ink-muted); white-space: nowrap; }
+.win-pct { font-weight: 700; color: var(--brass-bright); }
+.win-bar { display: flex; gap: 1px; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.1); }
+.win-seg { flex: 0 1 0; min-width: 0; transition: flex-grow 0.5s linear; }
+.sb-win { flex-shrink: 0; min-width: 30px; text-align: right; font-size: 0.74rem; color: var(--ink-muted); }
+.sb-fav { border-color: var(--brass); }
+.sb-fav .sb-win { color: var(--brass-bright); font-weight: 700; }
+@media (max-width: 640px) {
+  .arena-shell .sb-win { display: none; }
+  .arena-shell.sb-open .sb-win { display: inline; }
+  .win-meter { padding: 4px 9px 6px; gap: 4px; }
+  .win-label { font-size: 0.8rem; }
+  .win-bar { height: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .win-seg { transition: none; } }

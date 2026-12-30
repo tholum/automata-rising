@@ -17,6 +17,7 @@ import {
   type SpectateMsg,
   type TelegramEntry,
 } from '../types';
+import { favourite, winChances } from './winChance';
 import { clear, copyToClipboard, el, formatTickClock, prefersReducedMotion, toast } from '../ui';
 import { ArenaSound } from '../audio';
 import { CameraController } from './camera';
@@ -113,6 +114,11 @@ export class ArenaView {
   private doubleDmgEl!: HTMLElement;
   private relayStripEl!: HTMLElement;
   private scoreboardEl!: HTMLElement;
+  private winEl!: HTMLElement;
+  private winLabelEl!: HTMLElement;
+  private winBarEl!: HTMLElement;
+  private chances: number[] = [];
+  private chanceTick = -1;
   private feedEl!: HTMLElement;
   private tickerEl!: HTMLElement;
   private koBannerEl!: HTMLElement;
@@ -129,7 +135,7 @@ export class ArenaView {
   private demoControlsEl?: HTMLElement;
 
   private boardFor: ReplayHeader | null = null;
-  private boardRows: Array<{ name: string; row: HTMLElement; meta: HTMLElement; pts: HTMLElement; gauge: HTMLElement; fill: HTMLElement; place: number }> = [];
+  private boardRows: Array<{ name: string; row: HTMLElement; meta: HTMLElement; pts: HTMLElement; win: HTMLElement; gauge: HTMLElement; fill: HTMLElement; place: number }> = [];
 
   // Pointer & touch gesture state
   private pointers = new Map<number, { x: number; y: number }>();
@@ -331,7 +337,11 @@ export class ArenaView {
       this.scoreboardEl
     );
     const middleRow = el('div', { class: 'arena-mid-row' }, leftStack, this.feedEl);
-    const topHudOverlay = el('div', { class: 'arena-hud-top' }, topBar, middleRow);
+    // Who is winning: the favourite by name, and everybody's chance as one bar
+    this.winLabelEl = el('div', { class: 'win-label' });
+    this.winBarEl = el('div', { class: 'win-bar', 'aria-hidden': 'true' });
+    this.winEl = el('div', { class: 'win-meter hidden', title: 'Estimated chance to win, from armies, workers, relays, points and Citadel health' }, this.winLabelEl, this.winBarEl);
+    const topHudOverlay = el('div', { class: 'arena-hud-top' }, topBar, this.winEl, middleRow);
     this.root.appendChild(topHudOverlay);
 
     // Dramatic KNOCKOUT overlay banner
@@ -990,7 +1000,45 @@ export class ArenaView {
       dot.style.backgroundColor = r.owner !== null ? seatPalette(r.owner).hex : 'rgba(212,162,76,0.28)';
     });
 
+    this.renderWinMeter(st);
     this.renderScoreboard();
+  }
+
+  private renderWinMeter(st: RenderState): void {
+    const n = st.players.length;
+    const gap = Math.abs(st.tick - this.chanceTick);
+    if (this.chances.length === n && gap < 5) return;
+    const now = winChances(st);
+    // smooth small swings during play, but jump along with the scrubber
+    const k = this.chances.length !== n || gap > 60 ? 1 : 0.35;
+    this.chances = now.map((c, i) => (st.players[i].alive ? (this.chances[i] ?? c) * (1 - k) + c * k : 0));
+    const sum = this.chances.reduce((a, b) => a + b, 0) || 1;
+    this.chances = this.chances.map((c) => c / sum);
+    this.chanceTick = st.tick;
+
+    if (this.winBarEl.children.length !== n) {
+      clear(this.winBarEl);
+      for (let i = 0; i < n; i++) this.winBarEl.appendChild(el('span', { class: 'win-seg', style: { backgroundColor: seatPalette(i).hex } }));
+    }
+    this.chances.forEach((c, i) => ((this.winBarEl.children[i] as HTMLElement).style.flexGrow = String(c)));
+    const alive = st.players.filter((p) => p.alive).length;
+    const fav = favourite(this.chances);
+    const key = fav === null ? `even${alive}` : `${fav}:${Math.round(this.chances[fav] * 100)}:${alive}`;
+    if (this.winLabelEl.dataset.key !== key) {
+      this.winLabelEl.dataset.key = key;
+      clear(this.winLabelEl);
+      if (fav === null) this.winLabelEl.append(el('span', { class: 'win-word' }, 'Too close to call'));
+      else {
+        const name = this.header?.names[fav] ?? `Bot ${fav + 1}`;
+        this.winLabelEl.append(
+          createEmblemSvg(fav, 16),
+          el('span', { class: 'win-name' }, name),
+          el('span', { class: 'win-word' }, alive === 1 ? 'wins' : 'is winning'),
+          el('span', { class: 'win-pct mono' }, `${Math.round(this.chances[fav] * 100)}% chance`)
+        );
+      }
+    }
+    this.winEl.classList.remove('hidden');
   }
 
   private renderScoreboard(): void {
@@ -1011,6 +1059,9 @@ export class ArenaView {
       const text = p.alive ? `Army ${p.army_value}` : 'Knocked out';
       if (r.meta.textContent !== text) r.meta.textContent = text;
       if (r.pts.textContent !== String(p.points)) r.pts.textContent = String(p.points);
+      const win = p.alive && this.chances.length ? `${Math.round((this.chances[seat] ?? 0) * 100)}%` : '';
+      if (r.win.textContent !== win) r.win.textContent = win;
+      r.row.classList.toggle('sb-fav', favourite(this.chances) === seat);
       r.row.classList.toggle('sb-dead', !p.alive);
       r.row.classList.toggle('sb-following', this.camera.mode === 'follow' && this.camera.followSeat === seat);
       r.fill.style.width = `${pct}%`;
@@ -1030,6 +1081,7 @@ export class ArenaView {
       const name = this.header?.names[seat] ?? `Bot ${seat + 1}`;
       const meta = el('span', { class: 'sb-meta mono' });
       const pts = el('span', { class: 'sb-pts mono' }, '0');
+      const win = el('span', { class: 'sb-win mono', title: 'Estimated chance to win' });
       const fill = el('span', { class: 'sb-gauge-fill gauge-ok' });
       const gauge = el('span', { class: 'sb-gauge' }, fill);
       const row = el(
@@ -1046,9 +1098,10 @@ export class ArenaView {
         el('span', { class: 'sb-stripe', style: { backgroundColor: seatPalette(seat).hex } }),
         createEmblemSvg(seat, 14),
         el('span', { class: 'sb-main' }, el('span', { class: 'sb-name' }, name), meta),
+        win,
         el('span', { class: 'sb-right' }, pts, gauge)
       );
-      this.boardRows.push({ name, row, meta, pts, gauge, fill, place: -1 });
+      this.boardRows.push({ name, row, meta, pts, win, gauge, fill, place: -1 });
       this.scoreboardEl.appendChild(row);
     }
   }

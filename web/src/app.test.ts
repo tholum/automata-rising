@@ -160,3 +160,18 @@ describe('Security & UX invariants', () => {
   });
 });
 
+
+describe('win chance', () => {
+  it('sums to 1, favours the stronger side and gives nothing to the knocked out', async () => {
+    const { winChances, favourite } = await import('./arena/winChance');
+    const player = (alive: boolean) => ({ alive, points: 0, brass: 0, aether: 0, steam_used: 0, steam_cap: 10, army_value: 0 });
+    const unit = (owner: number, i: number) => ({ id: i, owner, kind: 'rifleman' as const, x: 0, y: 0, dir: 0, hp: 65, max_hp: 65, carrying: false });
+    const st = { tick: 2000, players: [player(true), player(true), player(false)], units: Array.from({ length: 12 }, (_, i) => unit(i < 9 ? 1 : 0, i)), buildings: [], shells: [], relays: [], ores: [], fx: [] };
+    const c = winChances(st);
+    expect(c.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
+    expect(c[1]).toBeGreaterThan(c[0]);
+    expect(c[2]).toBe(0);
+    expect(favourite(c)).toBe(1);
+    expect(favourite([0.5, 0.5])).toBeNull();
+  });
+});
