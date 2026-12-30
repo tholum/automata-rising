@@ -89,7 +89,7 @@ class Integration(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.s = Server(tmp.name, os.environ.get("REAL_WORKER") if self._testMethodName == "test_live" else None)
+        self.s = Server(tmp.name, os.environ.get("REAL_WORKER") if self._testMethodName in ("test_live", "test_lab_replay") else None)
         self.addCleanup(self.s.stop)
         self.call = self.s.call
         self.signup = self.s.signup
@@ -240,6 +240,19 @@ class Integration(unittest.TestCase):
         s.start()
         self.assertEqual(self.call("games/" + gid)["status"], "open")
         self.assertEqual(self.call("games/" + live)["status"], "void")
+
+    def test_lab_replay(self):
+        key = self.signup("tester")
+        body = {"source": "function think(g){if(g.tick>15)g.resign()}", "seed": 876, "map": "gearworks", "vs": ["starter"]}
+        out = self.call("test", key, body)
+        header, *frames = [json.loads(line) for line in out["replay"].splitlines()]
+        self.assertEqual(header["config"]["seed"], 876)
+        self.assertEqual(header["config"]["map"], "gearworks")
+        self.assertEqual(header["names"], ["You", "starter 0"])
+        self.assertEqual(frames[0]["tick"], 0)
+        self.assertLess(frames[-1]["tick"], out["result"]["end_tick"])
+        self.assertEqual(self.call("games")["games"], [])
+        self.assertEqual(self.call("me", key)["played"], 0)
 
     def test_live(self):
         s = self.s

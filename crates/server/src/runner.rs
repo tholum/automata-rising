@@ -2,7 +2,11 @@ use super::*;
 use accounts::auth;
 use anyhow::{ensure, Context};
 use flate2::{write::GzEncoder, Compression};
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 mod rating;
 
@@ -389,17 +393,52 @@ async fn trial(worker: &Path, source: &str, start: Option<WorkerStart>) -> anyho
     };
     send(&mut input, &start).await?;
     let mut logs = vec![];
+    let header = ReplayHeader {
+        match_id: start.match_id,
+        config: start.config,
+        names: start.seats.into_iter().map(|s| s.name).collect(),
+        started_at: None,
+    };
+    // Tests are private, transient and never enter the public game index.
+    // Bound both compressed transfer size and the browser's decompressed input.
+    const COMPRESSED_LIMIT: usize = 1024 * 1024;
+    const TEXT_LIMIT: usize = 16 * 1024 * 1024;
+    let mut replay = GzEncoder::new(Vec::new(), Compression::fast());
+    serde_json::to_writer(&mut replay, &header)?;
+    replay.write_all(b"\n")?;
+    let mut bytes = 0;
     loop {
         let message: WorkerOut = serde_json::from_slice(&line(&mut reader).await?)?;
         match message {
-            WorkerOut::End{result,..}=>return Ok(json!({
-                "result":result,"logs":logs,"fuel":result.stats.first().map(|s|s.fuel)
-            })),
-            WorkerOut::Log{seat:0,tick,level,text} if logs.len()<128=>{
+            WorkerOut::Frame(frame)
+                if bytes <= TEXT_LIMIT && replay.get_ref().len() <= COMPRESSED_LIMIT =>
+            {
+                let line = serde_json::to_vec(&frame)?;
+                bytes += line.len() + 1;
+                replay.write_all(&line)?;
+                replay.write_all(b"\n")?;
+            }
+            WorkerOut::End { result, .. } => {
+                let mut response = json!({
+                    "result":result,"logs":logs,"fuel":result.stats.first().map(|s|s.fuel)
+                });
+                let compressed = replay.finish()?;
+                if bytes <= TEXT_LIMIT && compressed.len() <= COMPRESSED_LIMIT {
+                    let mut text = String::new();
+                    flate2::read::GzDecoder::new(&compressed[..]).read_to_string(&mut text)?;
+                    response["replay"] = V::String(text);
+                } else {
+                    response["replay_omitted"] = json!(
+                        "Replay exceeds the inline limit. Try fewer opponents or an offline match."
+                    );
+                }
+                return Ok(response);
+            }
+            WorkerOut::Log { seat: 0, tick, level, text } if logs.len() < 128 => {
                 logs.push(json!({"tick":tick,"level":level,"text":text.chars().take(1024).collect::<String>()}))
             }
-            WorkerOut::Failed{reason}=>return Ok(json!({"error":reason})),
-            _=>()
+            WorkerOut::Failed { reason } => return Ok(json!({"error":reason})),
+            _ => (),
         }
     }
 }
@@ -480,13 +519,21 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
                 telegraph: false,
             })
         }
+        let seed = if b["seed"].is_null() {
+            1
+        } else {
+            b["seed"]
+                .as_u64()
+                .filter(|v| *v < (1u64 << 53))
+                .ok_or_else(|| bad("Use a non-negative seed below 2^53."))?
+        };
         Some(WorkerStart {
             match_id: "test".into(),
             config: MatchConfig {
                 map: games::map(b["map"].as_str().unwrap_or(""))?,
                 players: seats.len() as u8,
                 rules: RULES_VERSION,
-                seed: b["seed"].as_u64().unwrap_or(1),
+                seed,
             },
             seats,
             realtime: false,

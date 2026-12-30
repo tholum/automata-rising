@@ -67,7 +67,7 @@ export CARGO_TARGET_DIR=/tmp/ar-target-server
 cargo build -p ar-server --bins --examples
 cargo build --release -p ar-worker
 uv run --script crates/server/tests/http_suite.py
-REAL_WORKER="$CARGO_TARGET_DIR/release/ar-worker" uv run --script crates/server/tests/http_suite.py Integration.test_live
+REAL_WORKER="$CARGO_TARGET_DIR/release/ar-worker" uv run --script crates/server/tests/http_suite.py Integration.test_live Integration.test_lab_replay
 uv run --script crates/server/tests/loadtest.py --worker "$CARGO_TARGET_DIR/release/ar-worker" --seconds 125
 ```
 
