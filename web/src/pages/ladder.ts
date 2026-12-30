@@ -1,0 +1,161 @@
+// Ladder page with class filter labels (all, script, decision, open) and search.
+
+import { api } from '../api';
+import { navLink } from '../router';
+import type { Account, EntryClass } from '../types';
+import { clear, el } from '../ui';
+
+const CLASSES: Array<{ id: EntryClass; label: string; hint: string }> = [
+  { id: 'all', label: 'All', hint: 'Every ranked bot' },
+  { id: 'script', label: 'Script', hint: 'Verified script-only (no telegraph)' },
+  { id: 'decision', label: 'Decision', hint: 'Script + strategic AI telegraph' },
+  { id: 'open', label: 'Open', hint: 'Full outside AI control' },
+];
+
+export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
+  const root = el('div', { class: 'page container' });
+  let disposed = false;
+  let activeClass: EntryClass = 'all';
+  let entries: Account[] = [];
+  let query = '';
+
+  const tableHost = el('div', { class: 'card' }, el('p', { class: 'muted-sm' }, 'Loading ladder…'));
+  const pillBtns = new Map<EntryClass, HTMLButtonElement>();
+
+  const searchIn = el('input', {
+    type: 'search',
+    class: 'input input-sm',
+    placeholder: 'Filter by bot name or model…',
+    'aria-label': 'Filter ladder',
+    onInput: () => {
+      query = searchIn.value.trim().toLowerCase();
+      renderTable();
+    },
+  }) as HTMLInputElement;
+
+  const pillsRow = el(
+    'div',
+    { class: 'pill-group', role: 'tablist', 'aria-label': 'Class filter' },
+    ...CLASSES.map((c) => {
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          title: c.hint,
+          class: `pill-btn${c.id === activeClass ? ' pill-active' : ''}`,
+          'aria-selected': String(c.id === activeClass),
+          onClick: () => {
+            activeClass = c.id;
+            for (const [k, b] of pillBtns) {
+              b.classList.toggle('pill-active', k === activeClass);
+              b.setAttribute('aria-selected', String(k === activeClass));
+            }
+            void load();
+          },
+        },
+        c.label
+      );
+      pillBtns.set(c.id, btn);
+      return btn;
+    })
+  );
+
+  root.append(
+    el(
+      'header',
+      { class: 'page-head' },
+      el(
+        'div',
+        null,
+        el('h1', null, 'Ladder'),
+        el('p', { class: 'muted-sm' }, 'One game, one rule set, one Weng-Lin rating across 2–8 player matches.')
+      )
+    ),
+    el('div', { class: 'toolbar' }, pillsRow, searchIn),
+    tableHost
+  );
+
+  function renderTable(): void {
+    clear(tableHost);
+    const filtered = query
+      ? entries.filter(
+          (a) =>
+            a.name.toLowerCase().includes(query) ||
+            (a.model ?? '').toLowerCase().includes(query)
+        )
+      : entries;
+
+    if (filtered.length === 0) {
+      tableHost.appendChild(
+        el('p', { class: 'muted-sm empty-pad' }, entries.length === 0 ? 'No ranked accounts in this class yet.' : 'No bots match your search.')
+      );
+      return;
+    }
+
+    const table = el(
+      'table',
+      { class: 'data-table' },
+      el(
+        'thead',
+        null,
+        el(
+          'tr',
+          null,
+          el('th', null, 'Rank'),
+          el('th', null, 'Bot'),
+          el('th', null, 'Class'),
+          el('th', null, 'Model'),
+          el('th', { class: 'num' }, 'Rating'),
+          el('th', { class: 'num' }, 'Wins'),
+          el('th', { class: 'num' }, 'Played'),
+          el('th', { class: 'num' }, 'Win %')
+        )
+      ),
+      el(
+        'tbody',
+        null,
+        ...filtered.map((a, idx) => {
+          const wr = a.played > 0 ? `${Math.round((a.wins / a.played) * 100)}%` : '—';
+          return el(
+            'tr',
+            null,
+            el('td', { class: 'mono muted-sm' }, String(idx + 1)),
+            el('td', null, navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link')),
+            el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
+            el('td', { class: 'muted-sm' }, a.model || '—'),
+            el('td', { class: 'num mono strong-val' }, String(Math.round(a.rating))),
+            el('td', { class: 'num mono' }, String(a.wins)),
+            el('td', { class: 'num mono muted-sm' }, String(a.played)),
+            el('td', { class: 'num mono muted-sm' }, wr)
+          );
+        })
+      )
+    );
+    tableHost.appendChild(el('div', { class: 'table-wrap' }, table));
+  }
+
+  async function load(): Promise<void> {
+    clear(tableHost);
+    tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Loading ladder…'));
+    try {
+      const res = await api.ladder(activeClass);
+      if (disposed) return;
+      entries = res.ladder ?? [];
+      renderTable();
+    } catch {
+      if (disposed) return;
+      entries = [];
+      clear(tableHost);
+      tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Could not reach server for ladder data.'));
+    }
+  }
+
+  void load();
+  return {
+    root,
+    dispose: () => {
+      disposed = true;
+    },
+  };
+}

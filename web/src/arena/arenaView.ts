@@ -1,0 +1,1141 @@
+// Complete Arena spectator & replay controller (reusable full-screen or embedded on Home/Lab).
+
+import { api } from '../api';
+import { createEmblemSvg, seatPalette } from '../palette';
+import { navigate } from '../router';
+import { createSimFromConfig, createSimFromSnapshot, type SimHandle } from '../sim/bridge';
+import {
+  DOUBLE_DAMAGE_TICK,
+  MATCH_TICKS,
+  TPS,
+  type Frame,
+  type MapKind,
+  type MatchConfig,
+  type MatchResult,
+  type RenderState,
+  type ReplayHeader,
+  type SpectateMsg,
+  type TelegramEntry,
+} from '../types';
+import { clear, copyToClipboard, el, formatTickClock, prefersReducedMotion, toast } from '../ui';
+import { ArenaAudio } from './audio';
+import { CameraController } from './camera';
+import { ArenaMinimap } from './minimap';
+import { Renderer2D, type ArenaRenderer } from './renderer2d';
+
+export type ArenaSource =
+  | { kind: 'demo'; config?: Partial<MatchConfig>; names?: string[] }
+  | { kind: 'live'; matchId: string }
+  | { kind: 'replay'; matchId: string; startTick?: number; followSeat?: number }
+  | { kind: 'inline-replay'; header: ReplayHeader; frames: Frame[]; startTick?: number };
+
+export interface ArenaMountOptions {
+  source: ArenaSource;
+  embedded?: boolean;
+  initialSeat?: number;
+  initialTick?: number;
+}
+
+const DEFAULT_DEMO_NAMES = [
+  'ClockworkViper',
+  'IronCinder',
+  'AetherWarden',
+  'BrassGolem',
+  'PistonFox',
+  'SootBaron',
+  'CopperLance',
+  'SteamOracle',
+];
+
+const SPEEDS = [0.5, 1, 2, 4, 8];
+
+interface FeedItem {
+  id: number;
+  tick: number;
+  text: string;
+  seat?: number;
+  kind: 'ko' | 'relay' | 'end';
+}
+
+export class ArenaView {
+  readonly root: HTMLElement;
+  private embedded: boolean;
+  private source: ArenaSource;
+
+  private viewport!: HTMLElement;
+  private renderer: ArenaRenderer | null = null;
+  private want3D = true;
+  private camera = new CameraController();
+  private audio = new ArenaAudio();
+  private minimap: ArenaMinimap | null = null;
+
+  private sim: SimHandle | null = null;
+  private header: ReplayHeader | null = null;
+  private rawConfigJson: string | undefined = undefined;
+  private snapshotsByTick = new Map<number, Uint8Array>();
+  private framesByTick = new Map<number, Frame>();
+  private maxKnownTick = MATCH_TICKS;
+  private isLive = false;
+  private delayS = 0;
+  private ws: WebSocket | null = null;
+
+  // Playback state
+  private playing = true;
+  private speed = 1;
+  private slowMoUntil = 0;
+  private tickAccum = 0;
+  private lastRaf = 0;
+  private rafId = 0;
+  private disposed = false;
+
+  private currState: RenderState | null = null;
+  private latestLoad: number[] = [];
+  private knockoutTicks: number[] = [];
+  private prevRelayOwners: Array<number | null> = [];
+  private feed: FeedItem[] = [];
+  private feedSeq = 1;
+  private telegrams: TelegramEntry[] = [];
+  private matchResult: MatchResult | null = null;
+
+  // HUD elements
+  private clockEl!: HTMLElement;
+  private modeBadgeEl!: HTMLElement;
+  private doubleDmgEl!: HTMLElement;
+  private relayStripEl!: HTMLElement;
+  private scoreboardEl!: HTMLElement;
+  private feedEl!: HTMLElement;
+  private tickerEl!: HTMLElement;
+  private koBannerEl!: HTMLElement;
+  private seekInputEl!: HTMLInputElement;
+  private seekMarkersEl!: HTMLElement;
+  private seekReadoutEl!: HTMLElement;
+  private playBtnEl!: HTMLButtonElement;
+  private speedBtnEl!: HTMLButtonElement;
+  private audioBtnEl!: HTMLButtonElement;
+  private renderModeBtnEl!: HTMLButtonElement;
+  private camModeEl!: HTMLElement;
+  private resultBannerEl!: HTMLElement;
+  private demoControlsEl?: HTMLElement;
+
+  // Pointer & touch gesture state
+  private pointers = new Map<number, { x: number; y: number }>();
+  private prevPinchDist = 0;
+  private prevPinchAngle = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private keyDownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private keyUpHandler: ((e: KeyboardEvent) => void) | null = null;
+
+  constructor(opts: ArenaMountOptions) {
+    this.source = opts.source;
+    this.embedded = Boolean(opts.embedded);
+    this.root = el('section', {
+      class: this.embedded ? 'arena-shell arena-embedded' : 'arena-shell arena-full',
+      'aria-label': 'Match arena',
+    });
+
+    this.buildDom();
+    this.bindInput();
+    void this.start(opts.initialTick, opts.initialSeat);
+  }
+
+  private buildDom(): void {
+    this.viewport = el('div', { class: 'arena-viewport', tabindex: '0', 'aria-label': 'Battlefield canvas' });
+    this.root.appendChild(this.viewport);
+
+    // Top HUD bar
+    this.modeBadgeEl = el('span', { class: 'badge badge-demo' }, 'DEMO');
+    this.clockEl = el('span', { class: 'arena-clock mono' }, '00:00');
+    this.doubleDmgEl = el('span', { class: 'badge badge-danger hidden' }, '2× BLDG DMG');
+    this.relayStripEl = el('div', { class: 'relay-strip', 'aria-label': 'Relay control' });
+    this.camModeEl = el('span', { class: 'cam-pill' }, 'Auto Director');
+
+    this.audioBtnEl = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost',
+        'aria-pressed': 'false',
+        onClick: () => {
+          const on = this.audio.toggle();
+          this.audioBtnEl.textContent = on ? 'Sound: On' : 'Sound: Off';
+          this.audioBtnEl.setAttribute('aria-pressed', String(on));
+        },
+      },
+      'Sound: Off'
+    );
+
+    this.renderModeBtnEl = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost',
+        onClick: () => void this.toggleRendererKind(),
+      },
+      '3D'
+    );
+
+    const topLeft = el(
+      'div',
+      { class: 'hud-cluster' },
+      this.modeBadgeEl,
+      this.clockEl,
+      el('span', { class: 'arena-clock-max mono' }, '/ 10:00'),
+      this.doubleDmgEl,
+      this.relayStripEl
+    );
+
+    const topRight = el('div', { class: 'hud-cluster' });
+    if (this.embedded) {
+      topRight.appendChild(this.audioBtnEl);
+      topRight.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm btn-primary',
+            onClick: () => {
+              if (this.source.kind === 'live' || this.source.kind === 'replay') {
+                navigate(`/matches/${encodeURIComponent(this.source.matchId)}`);
+              } else {
+                navigate('/arena');
+              }
+            },
+          },
+          'Watch full screen'
+        )
+      );
+    } else {
+      topRight.append(
+        this.camModeEl,
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm btn-ghost',
+            title: 'Auto Director (A)',
+            onClick: () => this.camera.setMode('auto', null),
+          },
+          'Auto'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm btn-ghost',
+            title: 'Reset camera (R)',
+            onClick: () => {
+              this.camera.setMode('free', null);
+              this.camera.resetView();
+            },
+          },
+          'Reset'
+        ),
+        this.renderModeBtnEl,
+        this.audioBtnEl
+      );
+    }
+
+    const topBar = el('div', { class: 'arena-topbar' }, topLeft, topRight);
+    this.root.appendChild(topBar);
+
+    // Demo match quick-switcher (only in full-screen demo mode)
+    if (!this.embedded && this.source.kind === 'demo') {
+      const mapSel = el(
+        'select',
+        { class: 'select select-sm', 'aria-label': 'Demo map' },
+        el('option', { value: 'foundry' }, 'Foundry Ring'),
+        el('option', { value: 'gearworks' }, 'The Gearworks'),
+        el('option', { value: 'causeway' }, 'Broken Causeway')
+      ) as HTMLSelectElement;
+      const plySel = el(
+        'select',
+        { class: 'select select-sm', 'aria-label': 'Demo player count' },
+        ...[2, 3, 4, 6, 8].map((n) => el('option', { value: String(n), selected: n === 6 }, `${n} bots`))
+      ) as HTMLSelectElement;
+      const launchDemo = () => {
+        const map = mapSel.value as MapKind;
+        const players = Number(plySel.value);
+        const seed = Math.floor(Math.random() * 900000) + 1000;
+        this.source = { kind: 'demo', config: { map, players, seed } };
+        void this.start(0, undefined);
+      };
+      this.demoControlsEl = el(
+        'div',
+        { class: 'arena-demo-bar' },
+        el('span', { class: 'muted-xs' }, 'Browser Demo:'),
+        mapSel,
+        plySel,
+        el('button', { type: 'button', class: 'btn btn-sm btn-secondary', onClick: launchDemo }, 'New battle')
+      );
+      this.root.appendChild(this.demoControlsEl);
+    }
+
+    // Scoreboard (left side)
+    this.scoreboardEl = el('aside', { class: 'arena-scoreboard', 'aria-label': 'Players scoreboard' });
+    this.root.appendChild(this.scoreboardEl);
+
+    // Knockout & event feed (top right)
+    this.feedEl = el('div', { class: 'arena-feed', 'aria-live': 'polite' });
+    this.root.appendChild(this.feedEl);
+
+    // Dramatic KNOCKOUT overlay banner
+    this.koBannerEl = el('div', { class: 'ko-banner hidden', role: 'status', 'aria-live': 'assertive' });
+    this.root.appendChild(this.koBannerEl);
+
+    // Result summary overlay
+    this.resultBannerEl = el('div', { class: 'arena-result-banner hidden' });
+    this.root.appendChild(this.resultBannerEl);
+
+    // Minimap (only full mode)
+    if (!this.embedded) {
+      this.minimap = new ArenaMinimap((wx, wy) => {
+        this.camera.focusPoint(wx, wy, undefined, true);
+      }, 152);
+      this.root.appendChild(this.minimap.canvas);
+    }
+
+    // Bottom bar: Telegram ticker + Replay/Playback controls
+    this.tickerEl = el('div', { class: 'arena-ticker', 'aria-label': 'Telegraph dispatches' });
+
+    this.playBtnEl = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm btn-secondary',
+        onClick: () => this.togglePlay(),
+      },
+      'Pause'
+    );
+
+    this.speedBtnEl = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost mono',
+        title: 'Playback speed',
+        onClick: () => this.cycleSpeed(),
+      },
+      '1×'
+    );
+
+    this.seekInputEl = el('input', {
+      type: 'range',
+      class: 'seek-range',
+      min: '0',
+      max: String(MATCH_TICKS),
+      value: '0',
+      'aria-label': 'Match timeline',
+    }) as HTMLInputElement;
+    this.seekInputEl.addEventListener('change', () => {
+      void this.seekToTick(Number(this.seekInputEl.value));
+    });
+
+    this.seekMarkersEl = el('div', { class: 'seek-markers', 'aria-hidden': 'true' });
+    this.seekReadoutEl = el('span', { class: 'seek-readout mono' }, '00:00');
+
+    const shareBtn = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm btn-ghost',
+        onClick: () => void this.shareMoment(),
+      },
+      'Share moment'
+    );
+
+    const seekWrap = el('div', { class: 'seek-wrap' }, this.seekMarkersEl, this.seekInputEl);
+    const controlsBar = el(
+      'div',
+      { class: 'arena-controls' },
+      this.playBtnEl,
+      this.speedBtnEl,
+      seekWrap,
+      this.seekReadoutEl,
+      shareBtn
+    );
+
+    const bottomDock = el('div', { class: 'arena-bottom' }, this.tickerEl);
+    if (!this.embedded) {
+      bottomDock.appendChild(controlsBar);
+    }
+    this.root.appendChild(bottomDock);
+
+    this.camera.onModeChange = (mode, seat) => {
+      if (mode === 'auto') {
+        this.camModeEl.textContent = 'Auto Director';
+      } else if (mode === 'follow' && seat !== null) {
+        const name = this.header?.names[seat] ?? `Seat ${seat + 1}`;
+        this.camModeEl.textContent = `Following: ${name}`;
+      } else {
+        this.camModeEl.textContent = 'Free Camera';
+      }
+      this.renderScoreboard();
+    };
+  }
+
+  private async initRenderer(prefer3D: boolean): Promise<void> {
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
+
+    if (prefer3D) {
+      try {
+        const mod = await import('./renderer3d');
+        if (this.disposed) return;
+        if (mod.isWebGLAvailable()) {
+          this.renderer = new mod.Renderer3D(this.viewport);
+          this.want3D = true;
+          this.renderModeBtnEl.textContent = '3D';
+        }
+      } catch (err) {
+        console.warn('3D WebGL unavailable, using 2D fallback:', err);
+      }
+    }
+
+    if (!this.renderer) {
+      this.renderer = new Renderer2D(this.viewport);
+      this.want3D = false;
+      this.renderModeBtnEl.textContent = '2D';
+    }
+
+    const rect = this.viewport.getBoundingClientRect();
+    this.renderer.resize(rect.width || 800, rect.height || 500);
+    if (this.sim && this.header) {
+      this.renderer.setMap(this.sim.mapInfo(), this.header.names);
+      if (this.currState) this.renderer.pushState(this.currState);
+    }
+  }
+
+  private async toggleRendererKind(): Promise<void> {
+    await this.initRenderer(!this.want3D);
+    toast(this.want3D ? 'Switched to 3D steampunk view' : 'Switched to 2D tactical view', 'info', 2000);
+  }
+
+  private async start(initialTick?: number, initialSeat?: number): Promise<void> {
+    this.stopWs();
+    this.sim?.free();
+    this.sim = null;
+    this.rawConfigJson = undefined;
+    this.snapshotsByTick.clear();
+    this.framesByTick.clear();
+    this.knockoutTicks = [];
+    this.prevRelayOwners = [];
+    this.feed = [];
+    this.telegrams = [];
+    this.matchResult = null;
+    this.resultBannerEl.classList.add('hidden');
+    clear(this.feedEl);
+    clear(this.tickerEl);
+
+    if (!this.renderer) {
+      await this.initRenderer(true);
+    }
+    if (this.disposed) return;
+
+    if (this.source.kind === 'live') {
+      await this.startLive(this.source.matchId);
+    } else if (this.source.kind === 'replay') {
+      await this.startReplay(this.source.matchId, initialTick ?? this.source.startTick);
+    } else if (this.source.kind === 'inline-replay') {
+      await this.startInlineReplay(this.source.header, this.source.frames, initialTick ?? this.source.startTick);
+    } else {
+      await this.startDemo(this.source.config, this.source.names, initialTick);
+    }
+
+    if (this.disposed) return;
+
+    if (initialSeat !== undefined && initialSeat >= 0) {
+      this.camera.setMode('follow', initialSeat);
+    } else {
+      this.camera.setMode('auto', null);
+    }
+
+    this.lastRaf = performance.now();
+    if (!this.rafId) {
+      this.rafId = requestAnimationFrame((now) => this.loop(now));
+    }
+  }
+
+  private async startDemo(cfg?: Partial<MatchConfig>, names?: string[], startTick?: number): Promise<void> {
+    this.isLive = false;
+    const players = cfg?.players ?? 6;
+    const map: MapKind = cfg?.map ?? 'foundry';
+    const seed = cfg?.seed ?? 4207;
+    const config: MatchConfig = { rules: 1, seed, map, players };
+    this.header = {
+      match_id: `demo-${map}-${players}-${seed}`,
+      config,
+      names: (names && names.length >= players ? names : DEFAULT_DEMO_NAMES).slice(0, players),
+    };
+    this.maxKnownTick = MATCH_TICKS;
+    this.seekInputEl.max = String(MATCH_TICKS);
+    this.modeBadgeEl.className = 'badge badge-demo';
+    this.modeBadgeEl.textContent = `DEMO · ${map.toUpperCase()}`;
+
+    this.sim = await createSimFromConfig(config, {
+      demoAutoAi: true,
+      callbacks: {
+        onTelegram: (seat, tick, text) => this.pushTelegram({ seat, tick, text }),
+      },
+    });
+    this.onSimReady();
+
+    // Fast-forward a little on start (e.g. 220 ticks) so action is already underway right away!
+    const jump = startTick !== undefined ? Math.max(0, Math.min(MATCH_TICKS, startTick)) : 260;
+    this.advanceSimSilently(jump);
+  }
+
+  private async startReplay(matchId: string, startTick?: number): Promise<void> {
+    this.isLive = false;
+    this.modeBadgeEl.className = 'badge badge-replay';
+    this.modeBadgeEl.textContent = 'LOADING REPLAY…';
+    try {
+      const { header, frames, rawConfigJson } = await api.fetchReplay(matchId);
+      if (this.disposed) return;
+      this.rawConfigJson = rawConfigJson;
+      await this.startInlineReplay(header, frames, startTick);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Replay not available — showing demo battle.', 'warn');
+      this.source = { kind: 'demo' };
+      await this.startDemo();
+    }
+  }
+
+  private async startInlineReplay(header: ReplayHeader, frames: Frame[], startTick?: number): Promise<void> {
+    this.isLive = false;
+    this.header = header;
+    this.framesByTick.clear();
+    let maxT = 0;
+    for (const f of frames) {
+      this.framesByTick.set(f.tick, f);
+      if (f.tick > maxT) maxT = f.tick;
+    }
+    this.maxKnownTick = Math.max(100, maxT + 1);
+    this.seekInputEl.max = String(this.maxKnownTick);
+    this.modeBadgeEl.className = 'badge badge-replay';
+    this.modeBadgeEl.textContent = `REPLAY · ${header.config.map.toUpperCase()}`;
+
+    this.sim = await createSimFromConfig(header.config, {
+      demoAutoAi: false,
+      rawConfigJson: this.rawConfigJson,
+    });
+    this.onSimReady();
+    if (startTick && startTick > 0) {
+      this.advanceSimSilently(Math.min(this.maxKnownTick, startTick));
+    }
+  }
+
+  private async startLive(matchId: string): Promise<void> {
+    this.isLive = true;
+    this.modeBadgeEl.className = 'badge badge-live';
+    this.modeBadgeEl.textContent = 'CONNECTING…';
+
+    const url = api.watchWsUrl(matchId);
+    let opened = false;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      opened = true;
+      this.modeBadgeEl.textContent = 'LIVE';
+    };
+
+    ws.onmessage = async (ev) => {
+      if (this.disposed) return;
+      try {
+        const msg = JSON.parse(String(ev.data)) as SpectateMsg;
+        if (msg.type === 'hello') {
+          this.header = msg.header;
+          this.delayS = msg.delay_s;
+          this.maxKnownTick = Math.max(msg.live_tick, msg.tick);
+          this.modeBadgeEl.textContent =
+            this.delayS > 0 ? `LIVE (${Math.round(this.delayS / 60)}m delay)` : 'LIVE';
+          this.sim?.free();
+          this.sim = await createSimFromSnapshot(msg.sim, msg.header.config);
+          this.onSimReady();
+        } else if (msg.type === 'frames') {
+          for (const f of msg.frames) {
+            this.framesByTick.set(f.tick, f);
+            if (f.tick > this.maxKnownTick) this.maxKnownTick = f.tick;
+          }
+          this.seekInputEl.max = String(Math.max(this.maxKnownTick, MATCH_TICKS));
+        } else if (msg.type === 'telegram') {
+          this.pushTelegram({ seat: msg.seat, tick: msg.tick, text: msg.text });
+        } else if (msg.type === 'end') {
+          this.showResult(msg.result);
+        }
+      } catch (err) {
+        console.warn('Spectate message error:', err);
+      }
+    };
+
+    ws.onerror = () => {
+      if (!opened && !this.disposed) {
+        // Fallback to replay if match already finished, else demo
+        void this.startReplay(matchId);
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+    };
+  }
+
+  private onSimReady(): void {
+    if (!this.sim || !this.header) return;
+    const map = this.sim.mapInfo();
+    this.camera.configureMap(map);
+    this.minimap?.setMap(map);
+    this.renderer?.setMap(map, this.header.names);
+    this.currState = this.sim.render();
+    this.prevRelayOwners = this.currState.relays.map((r) => r.owner);
+    this.latestLoad = this.sim.latestLoad();
+    this.renderer?.pushState(this.currState);
+    this.updateHud();
+  }
+
+  private maybeCacheSnapshot(): void {
+    if (!this.sim || !this.sim.isWasm) return;
+    const t = this.sim.tick();
+    if (t % 300 === 0 && !this.snapshotsByTick.has(t)) {
+      const snap = this.sim.snapshot();
+      if (snap) this.snapshotsByTick.set(t, snap);
+    }
+  }
+
+  private advanceSimSilently(targetTick: number): void {
+    if (!this.sim) return;
+    while (this.sim.tick() < targetTick && !this.sim.result()) {
+      this.maybeCacheSnapshot();
+      const f = this.framesByTick.get(this.sim.tick());
+      this.sim.step(f?.orders ?? []);
+      const st = this.sim.render();
+      for (const fx of st.fx) {
+        if (fx.type === 'knockout') {
+          this.recordKnockoutMarker(st.tick);
+        }
+      }
+    }
+    this.maybeCacheSnapshot();
+    this.currState = this.sim.render();
+    this.prevRelayOwners = this.currState.relays.map((r) => r.owner);
+    this.latestLoad = this.sim.latestLoad();
+    this.renderer?.pushState(this.currState);
+    this.camera.observeState(this.currState);
+    this.updateHud();
+  }
+
+  private async seekToTick(targetTick: number): Promise<void> {
+    if (!this.header || this.isLive) return;
+    const clamped = Math.max(0, Math.min(this.maxKnownTick, Math.round(targetTick)));
+    const isDemo = this.source.kind === 'demo';
+    const cb = {
+      onTelegram: (seat: number, tick: number, text: string) => {
+        if (tick >= clamped - 30) this.pushTelegram({ seat, tick, text });
+      },
+    };
+
+    // Reuse nearest cached snapshot <= clamped for instant seeking!
+    let bestSnapTick = -1;
+    for (const st of this.snapshotsByTick.keys()) {
+      if (st <= clamped && st > bestSnapTick) bestSnapTick = st;
+    }
+
+    this.sim?.free();
+    if (bestSnapTick >= 0) {
+      this.sim = await createSimFromSnapshot(this.snapshotsByTick.get(bestSnapTick)!, this.header.config, {
+        demoAutoAi: isDemo,
+        callbacks: cb,
+      });
+    } else {
+      this.sim = await createSimFromConfig(this.header.config, {
+        demoAutoAi: isDemo,
+        callbacks: cb,
+        rawConfigJson: this.rawConfigJson,
+      });
+    }
+
+    this.matchResult = null;
+    this.resultBannerEl.classList.add('hidden');
+    this.onSimReady();
+    this.advanceSimSilently(clamped);
+  }
+
+  private stepOneTick(): void {
+    if (!this.sim) return;
+    const curT = this.sim.tick();
+
+    // In live mode, wait for buffered frames from WebSocket before stepping past live_tick
+    if (this.isLive && curT >= this.maxKnownTick) {
+      return;
+    }
+
+    const frame = this.framesByTick.get(curT);
+    this.sim.step(frame?.orders ?? []);
+    this.maybeCacheSnapshot();
+
+    // Verify deterministic hash on every 50th tick (sim.tick() == frame.tick + 1)
+    if (frame?.hash && curT % 50 === 0 && this.sim.isWasm) {
+      const localHash = this.sim.hash();
+      if (localHash && localHash.toLowerCase() !== frame.hash.toLowerCase()) {
+        toast('Sim state diverged — resyncing from server snapshot…', 'warn', 3200);
+        if (this.isLive && this.source.kind === 'live') {
+          void this.startLive(this.source.matchId);
+          return;
+        }
+      }
+    }
+
+    if (frame?.load) {
+      this.latestLoad = frame.load;
+    } else {
+      this.latestLoad = this.sim.latestLoad();
+    }
+
+    const st = this.sim.render();
+    this.currState = st;
+    this.renderer?.pushState(st);
+    this.camera.observeState(st);
+    this.audio.playFxList(st.fx);
+
+    // Detect relay captures
+    st.relays.forEach((r, idx) => {
+      const prev = this.prevRelayOwners[idx];
+      if (r.owner !== null && r.owner !== prev) {
+        const who = this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`;
+        this.pushFeed({
+          tick: st.tick,
+          seat: r.owner,
+          kind: 'relay',
+          text: `${who} captured ${r.worth > 1 ? 'Centre Relay (2×)' : `Relay #${idx}`}`,
+        });
+        this.audio.playRelayChime();
+      }
+      this.prevRelayOwners[idx] = r.owner;
+    });
+
+    // Detect knockouts
+    for (const fx of st.fx) {
+      if (fx.type === 'knockout') {
+        this.recordKnockoutMarker(st.tick);
+        const victim = this.header?.names[fx.seat] ?? `Seat ${fx.seat + 1}`;
+        const killer = fx.by !== null ? (this.header?.names[fx.by] ?? `Seat ${fx.by + 1}`) : null;
+        this.pushFeed({
+          tick: st.tick,
+          seat: fx.by ?? fx.seat,
+          kind: 'ko',
+          text: killer ? `${killer} KNOCKED OUT ${victim} (+150)` : `${victim} KNOCKED OUT`,
+        });
+        this.triggerKnockoutMoment(victim, killer, fx.by ?? fx.seat);
+      }
+    }
+
+    const res = this.sim.result();
+    if (res && !this.matchResult) {
+      this.showResult(res);
+      if (this.embedded && this.source.kind === 'demo') {
+        // Auto-restart fresh demo match after brief pause on Home hero
+        window.setTimeout(() => {
+          if (!this.disposed && this.source.kind === 'demo') {
+            this.source = {
+              kind: 'demo',
+              config: {
+                map: (['foundry', 'gearworks', 'causeway'] as MapKind[])[Math.floor(Math.random() * 3)],
+                players: 6,
+                seed: Math.floor(Math.random() * 900000) + 1000,
+              },
+            };
+            void this.start();
+          }
+        }, 4500);
+      }
+    }
+
+    this.updateHud();
+  }
+
+  private triggerKnockoutMoment(victim: string, killer: string | null, accentSeat: number): void {
+    if (!prefersReducedMotion()) {
+      this.slowMoUntil = performance.now() + 1350;
+    }
+    clear(this.koBannerEl);
+    const pal = seatPalette(accentSeat);
+    this.koBannerEl.style.borderColor = pal.hex;
+    this.koBannerEl.append(
+      el('div', { class: 'ko-kicker' }, 'CITADEL DESTROYED · KNOCKOUT'),
+      el('div', { class: 'ko-headline' }, victim),
+      el('div', { class: 'ko-sub' }, killer ? `Eliminated by ${killer} (+150 pts)` : 'Eliminated')
+    );
+    this.koBannerEl.classList.remove('hidden');
+    window.setTimeout(() => {
+      this.koBannerEl.classList.add('hidden');
+    }, 3200);
+  }
+
+  private showResult(res: MatchResult): void {
+    this.matchResult = res;
+    if (this.embedded) return;
+    const winnerName = this.header?.names[res.winner] ?? `Seat ${res.winner + 1}`;
+    const pal = seatPalette(res.winner);
+    clear(this.resultBannerEl);
+    this.resultBannerEl.style.borderColor = pal.hex;
+    this.resultBannerEl.append(
+      el('div', { class: 'result-kicker' }, `MATCH OVER · ${res.how.toUpperCase()}`),
+      el('div', { class: 'result-winner' }, createEmblemSvg(res.winner, 20), winnerName, ' wins!'),
+      el(
+        'div',
+        { class: 'result-actions' },
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm btn-secondary',
+            onClick: () => void this.seekToTick(0),
+          },
+          'Watch again'
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm btn-ghost',
+            onClick: () => this.resultBannerEl.classList.add('hidden'),
+          },
+          'Dismiss'
+        )
+      )
+    );
+    this.resultBannerEl.classList.remove('hidden');
+  }
+
+  private recordKnockoutMarker(tick: number): void {
+    if (this.knockoutTicks.includes(tick)) return;
+    this.knockoutTicks.push(tick);
+    this.renderSeekMarkers();
+  }
+
+  private renderSeekMarkers(): void {
+    clear(this.seekMarkersEl);
+    const max = Math.max(1, this.maxKnownTick);
+    for (const kt of this.knockoutTicks) {
+      const pct = Math.min(100, (kt / max) * 100);
+      const mark = el('span', {
+        class: 'seek-ko-mark',
+        style: { left: `${pct}%` },
+        title: `Knockout at ${formatTickClock(kt)}`,
+      });
+      this.seekMarkersEl.appendChild(mark);
+    }
+  }
+
+  private pushFeed(item: Omit<FeedItem, 'id'>): void {
+    this.feed.unshift({ ...item, id: this.feedSeq++ });
+    if (this.feed.length > 5) this.feed.pop();
+    clear(this.feedEl);
+    for (const f of this.feed) {
+      const row = el(
+        'div',
+        { class: `feed-item feed-${f.kind}` },
+        f.seat !== undefined ? createEmblemSvg(f.seat, 12) : null,
+        el('span', { class: 'feed-clock mono' }, formatTickClock(f.tick)),
+        el('span', { class: 'feed-text' }, f.text)
+      );
+      this.feedEl.appendChild(row);
+    }
+  }
+
+  private pushTelegram(entry: TelegramEntry): void {
+    this.telegrams.unshift(entry);
+    if (this.telegrams.length > 8) this.telegrams.pop();
+    clear(this.tickerEl);
+    const latest = this.telegrams[0];
+    if (!latest) return;
+    const name = this.header?.names[latest.seat] ?? `Bot ${latest.seat + 1}`;
+    const pal = seatPalette(latest.seat);
+    this.tickerEl.append(
+      el('span', { class: 'ticker-tag' }, 'TELEGRAPH'),
+      createEmblemSvg(latest.seat, 13),
+      el('strong', { style: { color: pal.hex } }, name),
+      el('span', { class: 'ticker-msg' }, latest.text),
+      el('span', { class: 'ticker-time mono' }, formatTickClock(latest.tick))
+    );
+  }
+
+  private updateHud(): void {
+    const st = this.currState;
+    if (!st) return;
+
+    this.clockEl.textContent = formatTickClock(st.tick);
+    this.doubleDmgEl.classList.toggle('hidden', st.tick < DOUBLE_DAMAGE_TICK);
+
+    if (document.activeElement !== this.seekInputEl) {
+      this.seekInputEl.value = String(st.tick);
+    }
+    this.seekReadoutEl.textContent = formatTickClock(st.tick);
+
+    // Relay strip
+    clear(this.relayStripEl);
+    st.relays.forEach((r, idx) => {
+      const dot = el('span', {
+        class: idx === 0 ? 'relay-dot relay-dot-centre' : 'relay-dot',
+        title:
+          idx === 0
+            ? `Centre Relay (2 pts/s): ${r.owner !== null ? (this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`) : 'Neutral'}`
+            : `Relay #${idx} (1 pt/s): ${r.owner !== null ? (this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`) : 'Neutral'}`,
+        style: {
+          backgroundColor: r.owner !== null ? seatPalette(r.owner).hex : 'rgba(212,162,76,0.28)',
+        },
+      });
+      this.relayStripEl.appendChild(dot);
+    });
+
+    this.renderScoreboard();
+  }
+
+  private renderScoreboard(): void {
+    const st = this.currState;
+    if (!st || !this.header) return;
+    clear(this.scoreboardEl);
+
+    const rows = st.players
+      .map((p, seat) => ({ p, seat, name: this.header!.names[seat] ?? `Bot ${seat + 1}` }))
+      .sort((a, b) => {
+        if (a.p.alive !== b.p.alive) return a.p.alive ? -1 : 1;
+        if (b.p.points !== a.p.points) return b.p.points - a.p.points;
+        return b.p.army_value - a.p.army_value;
+      });
+
+    for (const r of rows) {
+      const pal = seatPalette(r.seat);
+      const following = this.camera.mode === 'follow' && this.camera.followSeat === r.seat;
+      const load = this.latestLoad[r.seat] ?? 0;
+      const loadPct = Math.min(100, Math.round(load * 100));
+      const loadClass = load > 1 ? 'gauge-over' : load > 0.72 ? 'gauge-high' : 'gauge-ok';
+
+      const card = el(
+        'button',
+        {
+          type: 'button',
+          class: `sb-row${r.p.alive ? '' : ' sb-dead'}${following ? ' sb-following' : ''}`,
+          title: `Click to follow ${r.name} · Brass ${r.p.brass} · Aether ${r.p.aether} · Steam ${r.p.steam_used}/${r.p.steam_cap}`,
+          onClick: () => {
+            if (following) {
+              this.camera.setMode('auto', null);
+            } else {
+              this.camera.setMode('follow', r.seat);
+            }
+          },
+        },
+        el('span', { class: 'sb-stripe', style: { backgroundColor: pal.hex } }),
+        createEmblemSvg(r.seat, 14),
+        el(
+          'span',
+          { class: 'sb-main' },
+          el('span', { class: 'sb-name' }, r.name),
+          el(
+            'span',
+            { class: 'sb-meta mono' },
+            r.p.alive ? `Army ${r.p.army_value}` : 'KNOCKED OUT'
+          )
+        ),
+        el(
+          'span',
+          { class: 'sb-right' },
+          el('span', { class: 'sb-pts mono' }, `${r.p.points}`),
+          el(
+            'span',
+            { class: 'sb-gauge', title: `Script thinking fuel: ${loadPct}%` },
+            el('span', { class: `sb-gauge-fill ${loadClass}`, style: { width: `${loadPct}%` } })
+          )
+        )
+      );
+      this.scoreboardEl.appendChild(card);
+    }
+  }
+
+  private togglePlay(): void {
+    this.playing = !this.playing;
+    this.playBtnEl.textContent = this.playing ? 'Pause' : 'Play';
+  }
+
+  private cycleSpeed(): void {
+    const idx = SPEEDS.indexOf(this.speed);
+    this.speed = SPEEDS[(idx + 1) % SPEEDS.length];
+    this.speedBtnEl.textContent = `${this.speed}×`;
+  }
+
+  private async shareMoment(): Promise<void> {
+    const tick = this.currState?.tick ?? 0;
+    const base =
+      this.source.kind === 'live' || this.source.kind === 'replay'
+        ? `/matches/${encodeURIComponent(this.source.matchId)}`
+        : '/arena';
+    const qs = new URLSearchParams({ t: String(tick) });
+    if (this.camera.mode === 'follow' && this.camera.followSeat !== null) {
+      qs.set('seat', String(this.camera.followSeat));
+    }
+    const url = `${window.location.origin}${base}?${qs.toString()}`;
+    await copyToClipboard(url, `Copied moment link at ${formatTickClock(tick)}`);
+  }
+
+  private loop(now: number): void {
+    if (this.disposed) return;
+    const dtSec = Math.min(0.1, Math.max(0.001, (now - this.lastRaf) / 1000));
+    this.lastRaf = now;
+
+    const slowMult = now < this.slowMoUntil ? 0.35 : 1;
+    const effSpeed = this.isLive ? 1 : this.speed;
+
+    if (this.playing && this.sim && !this.matchResult) {
+      this.tickAccum += dtSec * TPS * effSpeed * slowMult;
+      let steps = 0;
+      while (this.tickAccum >= 1 && steps < 10) {
+        this.tickAccum -= 1;
+        this.stepOneTick();
+        steps++;
+      }
+      if (this.tickAccum > 2) this.tickAccum = 0;
+    }
+
+    const alpha = this.playing ? Math.max(0, Math.min(1, this.tickAccum)) : 1;
+    const camSnap = this.camera.update(dtSec);
+    this.renderer?.render(alpha, dtSec, camSnap);
+    this.minimap?.draw(this.currState, camSnap);
+
+    this.rafId = requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private bindInput(): void {
+    const vp = this.viewport;
+
+    vp.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    vp.addEventListener('pointerdown', (e) => {
+      vp.setPointerCapture(e.pointerId);
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.pointers.size === 2) {
+        const pts = [...this.pointers.values()];
+        this.prevPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.prevPinchAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+      }
+    });
+
+    vp.addEventListener('pointermove', (e) => {
+      const prev = this.pointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.pointers.size === 2) {
+        const pts = [...this.pointers.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+        if (this.prevPinchDist > 10 && dist > 10) {
+          this.camera.zoomByFactor(this.prevPinchDist / dist);
+        }
+        const dAng = angle - this.prevPinchAngle;
+        if (Math.abs(dAng) < 0.5) {
+          this.camera.rotateBy(-dAng);
+        }
+        this.prevPinchDist = dist;
+        this.prevPinchAngle = angle;
+      } else if (e.buttons === 2 || e.shiftKey) {
+        this.camera.rotateBy(dx * 0.008);
+      } else {
+        this.camera.panByScreenDelta(dx, dy, vp.clientHeight || 600);
+      }
+    });
+
+    const release = (e: PointerEvent) => {
+      this.pointers.delete(e.pointerId);
+    };
+    vp.addEventListener('pointerup', release);
+    vp.addEventListener('pointercancel', release);
+
+    vp.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.embedded) return; // Don't hijack page scroll on Home hero
+        e.preventDefault();
+        const factor = e.deltaY > 0 ? 1.12 : 0.89;
+        this.camera.zoomByFactor(factor);
+      },
+      { passive: false }
+    );
+
+    if (!this.embedded) {
+      this.keyDownHandler = (e: KeyboardEvent) => {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+        if (e.key === ' ') {
+          e.preventDefault();
+          this.togglePlay();
+          return;
+        }
+        if (e.key === 'r' || e.key === 'R') {
+          this.camera.setMode('free', null);
+          this.camera.resetView();
+          return;
+        }
+        if (e.key === 'm' || e.key === 'M') {
+          const on = this.audio.toggle();
+          this.audioBtnEl.textContent = on ? 'Sound: On' : 'Sound: Off';
+          this.audioBtnEl.setAttribute('aria-pressed', String(on));
+          return;
+        }
+        if (e.key === 'f' || e.key === 'F') {
+          this.camera.setMode('auto', null);
+          return;
+        }
+        if (e.key >= '1' && e.key <= '8') {
+          const seat = Number(e.key) - 1;
+          if (this.header && seat < this.header.config.players) {
+            this.camera.setMode('follow', seat);
+          }
+          return;
+        }
+        this.camera.setKey(e.key, true);
+      };
+
+      this.keyUpHandler = (e: KeyboardEvent) => {
+        this.camera.setKey(e.key, false);
+      };
+
+      window.addEventListener('keydown', this.keyDownHandler);
+      window.addEventListener('keyup', this.keyUpHandler);
+    }
+
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          this.renderer?.resize(width, height);
+        }
+      }
+    });
+    this.resizeObserver.observe(vp);
+  }
+
+  private stopWs(): void {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.stopWs();
+    this.resizeObserver?.disconnect();
+    if (this.keyDownHandler) window.removeEventListener('keydown', this.keyDownHandler);
+    if (this.keyUpHandler) window.removeEventListener('keyup', this.keyUpHandler);
+    this.camera.clearKeys();
+    this.audio.dispose();
+    this.renderer?.dispose();
+    this.sim?.free();
+  }
+}
