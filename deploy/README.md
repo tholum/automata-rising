@@ -41,6 +41,8 @@ rewind the database. A restart voids running games and preserves open lobbies.
   apply to web ports 80 and 443 on the host, including other sites on those ports.
 - AR_REPLAY_MB defaults to 1024 MiB. AR_MAX_MATCHES initializes the admin setting
   on a new database, default 8, allowed range 1 through 8. Subsequent admin settings persist.
+- AR_CHECK_WORKER=1 in the unit requires an isolated script check and a tiny
+  offline match before listening. The installer verifies this readiness flag.
 - AR_BIND, AR_DB, AR_WORKER, AR_REPLAYS and AR_BLOCK_FILE are set by the unit.
   The backup and root block loader use the same fixed paths. Leave those paths
   unchanged unless also adjusting the other services. AR_WEB defaults to web/dist,

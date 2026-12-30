@@ -18,3 +18,7 @@ create table if not exists games(id text primary key,status text,data text);
 create index if not exists games_status on games(status);
 create table if not exists history(owner integer references accounts(id) on delete cascade,game text,logs text,primary key(owner,game));
 update games set status='void',data=json_set(data,'$.status','void') where status='running';
+
+create table if not exists redemptions(
+ owner integer references accounts(id) on delete cascade,
+ digest text, game_id text, primary key(owner,digest));

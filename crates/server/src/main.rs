@@ -41,6 +41,8 @@ type Result<T> = std::result::Result<T, Error>;
 type QueryMap = HashMap<String, String>;
 #[derive(Debug)]
 struct Error(u16, String);
+const INVITE_REQUIRED:&str = "An invite is required to play. POST /api/v1/me/invite with your account key and JSON {\"key\":\"...\"}. Look for #key=... in the link you were given.";
+const INVITE_HINT:&str = " Look for #key=... in the link you were given. Send it as invite at signup or key to /api/v1/me/invite.";
 fn fail<T>(status: u16, msg: &str) -> Result<T> {
     Err(Error(status, msg.into()))
 }
@@ -59,11 +61,15 @@ fn limited() -> Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.0).unwrap();
-        let code = status
-            .canonical_reason()
-            .unwrap_or("error")
-            .to_ascii_lowercase()
-            .replace(' ', "_");
+        let code = if self.1 == INVITE_REQUIRED {
+            String::from("invite_required")
+        } else {
+            status
+                .canonical_reason()
+                .unwrap_or("error")
+                .to_ascii_lowercase()
+                .replace(' ', "_")
+        };
         (
             status,
             Json(json!({"error":{"code":code,"message":self.1}})),
@@ -118,7 +124,10 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
             use rusqlite::types::ValueRef::*;
             obj[*k] = match row.get_ref(i)? {
                 Integer(v)
-                    if matches!(*k, "priority" | "disabled" | "active" | "participating") =>
+                    if matches!(
+                        *k,
+                        "invited" | "priority" | "disabled" | "active" | "participating"
+                    ) =>
                 {
                     json!(v != 0)
                 }
@@ -132,9 +141,14 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
     }
     Ok(out)
 }
+fn open_play() -> String {
+    "open".into()
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    #[serde(default = "open_play")]
+    play: String,
     signup_mode: String,
     auto_step_up: bool,
     pow_threshold: u32,
@@ -183,7 +197,15 @@ impl Core {
     fn new() -> anyhow::Result<Self> {
         let db = Connection::open(env("AR_DB", "ar.db"))?;
         db.execute_batch(include_str!("schema.sql"))?;
+        if !db.query_row(
+            "select exists(select 1 from pragma_table_info('invites') where name='game_id')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute("alter table invites add column game_id text", [])?;
+        }
         let mut settings = Settings {
+            play: open_play(),
             signup_mode: "open".into(),
             auto_step_up: true,
             pow_threshold: 20,
@@ -257,7 +279,7 @@ impl Core {
         }
     }
     fn status(&self) -> V {
-        json!({"signup_mode":self.mode(),"live_matches":self.live.len(),"queue_length":self.queue.len(),"rules_version":RULES_VERSION,"announcement":self.settings.announcement})
+        json!({"play":self.settings.play,"signup_mode":self.mode(),"live_matches":self.live.len(),"queue_length":self.queue.len(),"rules_version":RULES_VERSION,"announcement":self.settings.announcement})
     }
 }
 fn subnet(ip: IpAddr) -> IpNet {
@@ -295,6 +317,10 @@ async fn main() -> anyhow::Result<()> {
     }
     isolation::protect_server()?;
     let app = Arc::new(Mutex::new(Core::new()?));
+    if env("AR_CHECK_WORKER", "0") == "1" {
+        let worker = app.lock().unwrap().worker.clone();
+        runner::check_worker(&worker).await?;
+    }
     let listener = tokio::net::TcpListener::bind(env("AR_BIND", "127.0.0.1:8787")).await?;
     eprintln!("Listening on {}", listener.local_addr()?);
     tokio::spawn(games::schedule(app.clone()));
@@ -313,9 +339,18 @@ async fn handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response {
+    let invite_path = matches!(
+        req.uri().path(),
+        "/api/v1/signup" | "/api/v1/me/invite" | "/api/v1/admin/invites"
+    ) || req.uri().path().starts_with("/i/");
     let mut res = match timeout(Duration::from_secs(65), dispatch(app, peer, req)).await {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => e.into_response(),
+        Ok(Err(mut e)) => {
+            if invite_path && !e.1.contains("#key=") {
+                e.1.push_str(INVITE_HINT)
+            }
+            e.into_response()
+        }
         Err(_) => Error(
             408,
             "Request timed out. Retry with a smaller request.".into(),
@@ -330,8 +365,14 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
     let ip = client(peer.ip(), req.headers());
     let path = req.uri().path().to_owned();
     if path == "/healthz" && ip.is_loopback() && peer.ip().is_loopback() {
-        app.lock().unwrap().db.query_row("select 1", [], |_| Ok(()))?;
-        return Ok(Json(ok()).into_response());
+        app.lock()
+            .unwrap()
+            .db
+            .query_row("select 1", [], |_| Ok(()))?;
+        return Ok(
+            Json(json!({"ok":true,"worker_checked":env("AR_CHECK_WORKER","0")=="1"}))
+                .into_response(),
+        );
     }
     let method = req.method().as_str().to_owned();
     let api = path.strip_prefix("/api/v1/");
@@ -350,9 +391,11 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
             .unwrap()
             .admit(ip, req.headers(), key, verb, route, api.is_some())?;
     let invite = path.strip_prefix("/i/");
+    let pass = header(req.headers(), "x-ar-invite");
+    let valid_header = !pass.is_empty() && app.lock().unwrap().invite(pass).is_some();
     if api.is_none() {
         let valid = invite.is_some_and(|code| app.lock().unwrap().invite(code).is_some());
-        app.lock().unwrap().gate(ip, user, admin, valid)?;
+
         if !matches!(verb, "GET" | "HEAD") {
             return Err(missing());
         }
@@ -362,6 +405,9 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
                 .map_err(|_| missing())?
                 .into_response());
         }
+        app.lock()
+            .unwrap()
+            .gate(ip, user, admin, valid || valid_header)?;
         if let Some(code) = invite {
             if !valid {
                 return fail(404, "Invite expired or invalid. Request a new invite.");
@@ -400,12 +446,29 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
     }
     {
         let mut c = app.lock().unwrap();
-        let valid = route == ["signup"] && c.invite(field(&b, "invite", 80)?).is_some();
+        let valid = match route {
+            ["signup"] => c.invite(field(&b, "invite", 80)?).is_some(),
+            ["me", "invite"] => c.invite(field(&b, "key", 80)?).is_some(),
+            _ => false,
+        };
         if route != ["admin", "login"] {
-            c.gate(ip, user, admin, valid)?
+            c.gate(ip, user, admin, valid || valid_header)?
         }
         if let ["admin", rest @ ..] = route {
             return c.admin(ip, admin, verb, rest, &q, &b);
+        }
+        if matches!(
+            (verb, route),
+            (
+                "POST",
+                ["games"]
+                    | ["games", _, "join" | "start"]
+                    | ["queue"]
+                    | ["scripts", _, "activate"]
+                    | ["test"]
+            )
+        ) {
+            c.require_play(accounts::auth(user)?)?;
         }
         if let Some(value) = c.accounts(verb, route, user, ip, &q, &b)? {
             return Ok(Json(value).into_response());
@@ -418,7 +481,7 @@ async fn dispatch(app: App, peer: SocketAddr, req: Request) -> Result<Response> 
         let upgrade = WebSocketUpgrade::from_request_parts(&mut head, &())
             .await
             .map_err(|_| bad("Connect using WebSocket."))?;
-        return runner::socket(app, ip, user, id, kind, upgrade, ws, &q);
+        return runner::socket(app, (ip, user), id, kind, upgrade, ws, &q);
     }
     runner::api(app, verb, route, user, &q, b, raw).await
 }

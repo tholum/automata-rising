@@ -1,6 +1,6 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,model,priority,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+    "id,name,description,model,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
 pub fn name_ok(s: &str, min: usize) -> bool {
     (min..=32).contains(&s.len())
         && s.bytes()
@@ -14,7 +14,52 @@ pub fn auth(id: Option<i64>) -> Result<i64> {
         )
     })
 }
+// Store a digest so deleting an invite removes the original secret. A retry by
+// the same account is idempotent even after the last use or expiry.
+fn redeem(db: &Connection, id: i64, code: &str) -> Result<Option<String>> {
+    let digest = hash(code);
+    if let Some(game) = db
+        .query_row(
+            "select game_id from redemptions where owner=? and digest=?",
+            params![id, digest],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        return Ok(game);
+    }
+    let Some((game,priority))=db.query_row("update invites set uses=uses+1 where code=? and uses<max_uses and (expires_at is null or expires_at>?) returning game_id,priority",params![code,now()],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,bool>(1)?))).optional()? else{
+        return fail(403,"Request a valid invite with uses remaining.")
+    };
+    db.execute(
+        "insert into redemptions values(?,?,?)",
+        params![id, digest, game],
+    )?;
+    if priority {
+        db.execute("update accounts set priority=1 where id=?", [id])?;
+    }
+    Ok(game)
+}
 impl Core {
+    pub fn require_play(&self, id: i64) -> Result<()> {
+        if self.settings.play == "invited"
+            && !self.db.query_row(
+                "select exists(select 1 from redemptions where owner=?)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return fail(403, INVITE_REQUIRED);
+        }
+        Ok(())
+    }
+    pub fn invited_to(&self, id: Option<i64>, game: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "select exists(select 1 from redemptions where owner=? and game_id=?)",
+            params![id, game],
+            |r| r.get(0),
+        )?)
+    }
     pub fn invite(&self, code: &str) -> Option<bool> {
         self.db.query_row("select priority from invites where code=? and uses<max_uses and (expires_at is null or expires_at>?)",params![code,now()],|r|r.get(0)).ok()
     }
@@ -57,12 +102,14 @@ impl Core {
         let tx = self.db.transaction()?;
         tx.execute("insert into accounts(name,key_hash,description,model,priority,ip,created_at) values(?,?,?,?,?,?,?)",params![name,hash(&key),field(b,"description",1024)?,field(b,"model",128)?,priority.unwrap_or(false),ip.to_string(),now()])?;
         let id = tx.last_insert_rowid();
-        if priority.is_some() {
-            tx.execute("update invites set uses=uses+1 where code=?", [code])?;
-        }
+        let game = if priority.is_some() {
+            redeem(&tx, id, code)?
+        } else {
+            None
+        };
         tx.commit()?;
         self.signups.push_back(now());
-        Ok(json!({"account":self.profile(id,true)?,"key":key}))
+        Ok(json!({"account":self.profile(id,true)?,"key":key,"game_id":game}))
     }
     fn profile(&self, id: i64, own: bool) -> Result<V> {
         let mut v = rows(
@@ -122,6 +169,15 @@ impl Core {
                 self.eject(id)?;
                 self.db.execute("delete from accounts where id=?", [id])?;
                 ok()
+            }
+            ("POST", ["me", "invite"]) => {
+                let id = auth(user)?;
+                let tx = self.db.transaction()?;
+                let game = redeem(&tx, id, field(b, "key", 80)?)?;
+                tx.commit()?;
+                let account = self.profile(id, true)?;
+                self.update_priority(id, account["priority"] == true)?;
+                json!({"account":account,"invited":true,"priority":account["priority"],"game_id":game})
             }
             ("POST", ["me", "rotate-key"]) => {
                 let key = format!("ar_{}", token());

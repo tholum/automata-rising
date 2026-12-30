@@ -32,7 +32,7 @@ switch_to() {
 }
 healthy() {
     for _ in $(seq 1 20); do
-        if curl -fsS --max-time 2 http://127.0.0.1:8787/healthz 2>/dev/null | grep -q '"ok":true'; then
+        if curl -fsS --max-time 2 http://127.0.0.1:8787/healthz 2>/dev/null | grep -q "$1"; then
             return 0
         fi
         sleep 1
@@ -45,7 +45,7 @@ rollback() {
     if [[ -d "$previous" && "$previous" != "$release" ]]; then
         switch_to "$previous"
         systemctl restart ar-server
-        healthy
+        healthy '"ok":true'
         systemctl restart ar-blocks.path ar-blocks.service
         echo "Restored $previous" >&2
     else
@@ -59,7 +59,7 @@ trap rollback ERR
 switch_to "$release"
 systemctl enable ar-server ar-blocks.path ar-blocks.service ar-backup.timer
 systemctl restart ar-server
-healthy
+healthy '"worker_checked":true'
 systemctl restart ar-blocks.path ar-blocks.service ar-backup.timer
 systemctl reload nginx
 trap - ERR

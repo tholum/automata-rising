@@ -376,6 +376,42 @@ async fn trial(worker: &Path, source: &str, start: Option<WorkerStart>) -> anyho
  }
     }
 }
+/// Production readiness means both the checker and threaded match loop work
+/// inside the service's actual sandbox. Do this before accepting traffic.
+pub async fn check_worker(worker: &Path) -> anyhow::Result<()> {
+    let source = "function think(g){g.resign()}";
+    let check = timeout(Duration::from_secs(5), trial(worker, source, None)).await??;
+    ensure!(check["ok"] == true, "isolated worker --check failed");
+    let start = WorkerStart {
+        match_id: "health".into(),
+        realtime: false,
+        config: MatchConfig {
+            rules: RULES_VERSION,
+            seed: 1,
+            map: MapKind::Foundry,
+            players: 2,
+        },
+        seats: vec![
+            SeatSetup {
+                name: "probe".into(),
+                script: Some(source.into()),
+                telegraph: false,
+            },
+            SeatSetup {
+                name: "house".into(),
+                script: None,
+                telegraph: false,
+            },
+        ],
+    };
+    let out = timeout(Duration::from_secs(8), trial(worker, source, Some(start))).await??;
+    ensure!(
+        out["result"]["winner"] == 1 && out["result"]["end_tick"].as_u64().is_some_and(|t| t < 30),
+        "isolated health match failed"
+    );
+    Ok(())
+}
+
 async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Result<V> {
     if source.is_empty() || source.len() > MAX_SCRIPT_BYTES {
         return fail(400, "Send JavaScript source of 1 to 262144 bytes.");
@@ -393,7 +429,7 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             .as_array()
             .cloned()
             .unwrap_or_else(|| vec![json!("starter")]);
-        if !(1..=7).contains(&vs.len()) || vs.iter().any(|v| v != "starter") {
+        if !(1..=7).contains(&vs.len()) {
             return fail(400, "Choose one to seven starter opponents.");
         }
         let mut seats = vec![SeatSetup {
@@ -401,10 +437,19 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             script: Some(source.into()),
             telegraph: false,
         }];
-        for i in 0..vs.len() {
+        for (i, v) in vs.iter().enumerate() {
+            let bot = v.as_str().unwrap_or("");
+            let source = match bot {
+                "starter" => include_str!("../../../bots/starter.js"),
+                "rush" => include_str!("../../../bots/rush.js"),
+                "economy" => include_str!("../../../bots/economy.js"),
+                "relay" => include_str!("../../../bots/relay.js"),
+                "house" => include_str!("../../../bots/house.js"),
+                _ => return fail(400, "Choose starter, rush, economy, relay or house."),
+            };
             seats.push(SeatSetup {
-                name: format!("Starter {i}"),
-                script: None,
+                name: format!("{bot} {i}"),
+                script: Some(source.into()),
                 telegraph: false,
             })
         }
@@ -542,9 +587,7 @@ pub async fn api(
             let path = {
                 let c = app.lock().unwrap();
                 let g = c.game(id)?;
-                if g.status != "finished"
-                    || g.private && !g.seats.iter().any(|s| Some(s.owner) == user)
-                {
+                if g.status != "finished" || !c.can_see(&g, user)? {
                     return Err(missing());
                 }
                 c.replays.join(format!("{}.gz", g.id))
@@ -579,8 +622,7 @@ impl Drop for SocketSlot {
 }
 pub fn socket(
     app: App,
-    ip: IpAddr,
-    user: Option<i64>,
+    (ip, user): (IpAddr, Option<i64>),
     id: &str,
     kind: &str,
     mut ws: WebSocketUpgrade,
@@ -589,7 +631,7 @@ pub fn socket(
 ) -> Result<Response> {
     let mut c = app.lock().unwrap();
     let g = c.games.get(id).ok_or_else(missing)?;
-    if g.private && !g.seats.iter().any(|s| Some(s.owner) == user) {
+    if !c.can_see(g, user)? {
         return Err(missing());
     }
     let l = c.live.get(id).ok_or_else(missing)?;

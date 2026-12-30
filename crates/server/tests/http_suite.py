@@ -129,6 +129,63 @@ class Integration(unittest.TestCase):
         self.call("me", key, method="DELETE")
         self.call("me", key, status=401)
 
+    def test_play_invites(self):
+        s = self.s
+        creator, old, queued, waiting = [self.signup(n) for n in ["creator", "old", "queued", "waiting"]]
+        code = self.call("admin/invites", body={})["code"]
+        self.call("me/invite", creator, {"key": code})
+        for key in [creator, old]:
+            self.call("scripts/bot", key, data="think", method="PUT")
+        self.call("scripts/bot/activate", old, {})
+        lobby = self.call("games", waiting, {"players": 4, **TELE})["id"]
+        self.call("queue", queued, TELE)
+        gid = self.call("games", creator, {"players": 3, "private": True, **SCRIPT})["id"]
+        invitation = self.call("admin/invites", body={"game_id": gid, "max_uses": 2})
+        secret = invitation["ai_link"].split("#key=")[1]
+        self.assertEqual(secret, invitation["code"])
+        s.settings(play="invited", signup_mode="open")
+        self.assertIsNone(self.call("me", old)["active_script"])
+        self.assertFalse(self.call("me", queued)["queued"])
+        self.assertEqual(self.call(f"games/{lobby}")["status"], "void")
+        new = self.signup("new")
+        for key in [old, new]:
+            for route, payload in [("games", {"players": 2, **TELE}), (f"games/{gid}/join", TELE),
+                                    ("queue", TELE), ("scripts/bot/activate", {}), ("test", {"source": "x"})]:
+                err = self.call(route, key, payload, status=403)["error"]
+                self.assertEqual(err["code"], "invite_required")
+                self.assertIn("#key=", err["message"])
+        self.call(f"games/{gid}", old, status=404)
+        s.settings(play="invited", signup_mode="invite", participants_only=True)
+        (s.dir / "guide").write_text("read me")
+        self.assertEqual(requests.get(s.base + "/LLM.md#key=" + secret).text, "read me")
+        r = requests.get(s.api + "status", headers={"X-AR-Invite": secret})
+        self.assertEqual(r.json()["play"], "invited")
+        self.assertEqual(r.json()["signup_mode"], "invite")
+        self.assertIn("#key=", self.call("signup", body={"name": "oops"}, status=403)["error"]["message"])
+        for _ in range(2):
+            redeemed = self.call("me/invite", old, {"key": secret})
+            self.assertTrue(redeemed["account"]["invited"])
+            self.assertTrue(redeemed["priority"])
+            self.assertEqual(redeemed["game_id"], gid)
+        self.assertEqual(self.call(f"games/{gid}", old)["id"], gid)
+        self.call(f"games/{gid}/join", old, SCRIPT)
+        reply = self.call("signup", body={"name": "holder", "invite": secret})
+        self.assertEqual(reply["game_id"], gid)
+        holder = reply["key"]
+        self.call("scripts/bot", holder, data="think", method="PUT")
+        self.call(f"games/{gid}/join", holder, SCRIPT)
+        self.assertEqual(self.call("admin/overview")["invited_accounts"], 3)
+        self.call("me/invite", holder, {"key": secret})
+        self.call("me/invite", new, {"key": secret}, status=403)
+        for _ in range(60):
+            match = self.call(f"games/{gid}", holder)
+            if match["status"] == "finished":
+                break
+            time.sleep(.05)
+        self.assertEqual(match["status"], "finished")
+        self.assertEqual(self.call("me", holder)["played"], 1)
+        self.assertEqual(self.call("admin/invites")["invites"][0]["uses"], 2)
+
     def test_limits_blocks_and_bulk(self):
         s = self.s
         s.settings(signup_limit=1)

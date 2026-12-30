@@ -2,6 +2,7 @@ use super::*;
 use std::fs;
 use subtle::ConstantTimeEq;
 
+const INVITES:&str="select *, '/i/'||code link, 'https://automatarising.timholum.com/LLM.md#key='||code ai_link from invites";
 const ADDRESSES:&str="select a.ip,requests,last_seen,count(id) accounts,coalesce(sum(played),0) played,coalesce(max(played>0 and disabled=0),0) participating from addresses a left join accounts b on b.ip=a.ip group by a.ip";
 fn net(s: &str) -> Result<IpNet> {
     s.parse::<IpNet>()
@@ -230,6 +231,12 @@ impl Core {
         let out = match (m, r) {
             ("GET", ["overview"]) => {
                 let mut v = self.status();
+                v["invited_accounts"] = json!(self.db.query_row(
+                    "select count(distinct owner) from redemptions",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )?);
+                v["participants_only"] = json!(self.settings.participants_only);
                 for k in ["accounts", "addresses", "blocks"] {
                     v[k] =
                         json!(self
@@ -247,7 +254,8 @@ impl Core {
                     .extend(b.as_object().unwrap().clone());
                 let s: Settings = serde_json::from_value(v.clone())
                     .map_err(|_| bad("Check field names and types against GET settings."))?;
-                if !matches!(s.signup_mode.as_str(), "open" | "pow" | "invite" | "closed")
+                if !matches!(s.play.as_str(), "open" | "invited")
+                    || !matches!(s.signup_mode.as_str(), "open" | "pow" | "invite" | "closed")
                     || !(1..=8).contains(&s.max_matches)
                     || !(1..=3650).contains(&s.expire_days)
                     || s.announcement.len() > 2048
@@ -260,11 +268,7 @@ impl Core {
                         "Use valid signup settings, positive limits and 1 to 8 matches.",
                     );
                 }
-                self.db.execute(
-                    "insert or replace into settings(rowid,data) values(1,?)",
-                    [v.to_string()],
-                )?;
-                self.settings = s;
+                self.change_settings(s)?;
                 v
             }
             ("GET", ["accounts"]) => {
@@ -284,6 +288,9 @@ impl Core {
                         let id = a["id"].as_i64().unwrap();
                         if matches!(action, "delete" | "disable") {
                             self.eject(id)?
+                        }
+                        if action == "set_priority" {
+                            self.update_priority(id, b["priority"].as_bool().unwrap_or(true))?;
                         }
                         match action {
                             "delete" => self.db.execute("delete from accounts where id=?", [id])?,
@@ -312,7 +319,7 @@ impl Core {
                 ok()
             }
             ("GET", ["invites"]) => {
-                json!({"invites":rows(&self.db,"select *, '/i/'||code link from invites order by rowid desc",[])?})
+                json!({"invites":rows(&self.db,&format!("{INVITES} order by rowid desc"),[])?})
             }
             ("POST", ["invites"]) => {
                 let mut code = field(b, "code", 32)?.to_owned();
@@ -323,14 +330,17 @@ impl Core {
                 if !accounts::name_ok(&code, 3) || n < 1 {
                     return fail(400, "Use a name-like invite code and at least one use.");
                 }
-                self.db.execute("insert into invites(code,label,max_uses,expires_at,priority) values(?,?,?,?,?)",params![code,field(b,"label",128)?,n,expiry(b)?,b["priority"].as_bool().unwrap_or(true)])?;
-                rows(
-                    &self.db,
-                    "select *, '/i/'||code link from invites where code=?",
-                    [code],
-                )?
-                .pop()
-                .unwrap()
+                let game = field(b, "game_id", 64)?;
+                let game = (!game.is_empty()).then_some(game);
+                if let Some(id) = game {
+                    if !self.games.get(id).is_some_and(|g| g.status == "open") {
+                        return fail(400, "Choose an open game or omit game_id.");
+                    }
+                }
+                self.db.execute("insert into invites(code,label,max_uses,expires_at,priority,game_id) values(?,?,?,?,?,?)",params![code,field(b,"label",128)?,n,expiry(b)?,b["priority"].as_bool().unwrap_or(true),game])?;
+                rows(&self.db, &format!("{INVITES} where code=?"), [code])?
+                    .pop()
+                    .unwrap()
             }
             ("DELETE", ["invites"]) => {
                 self.db

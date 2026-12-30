@@ -6,6 +6,7 @@ After=network.target
 User=automata
 Group=automata
 WorkingDirectory=/opt/automatarising/current
+Environment=AR_CHECK_WORKER=1
 Environment=AR_BIND=127.0.0.1:8787
 Environment=AR_DB=/var/lib/automatarising/ar.db
 Environment=AR_REPLAYS=/var/lib/automatarising/replays

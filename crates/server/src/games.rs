@@ -7,7 +7,7 @@ pub struct Seat {
     pub class: String,
     pub telegraph: bool,
     script: Option<String>,
-    priority: bool,
+    pub priority: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Game {
@@ -84,6 +84,70 @@ impl Game {
     }
 }
 impl Core {
+    pub fn update_priority(&mut self, id: i64, priority: bool) -> Result<()> {
+        for seat in self.queue.iter_mut().filter(|s| s.owner == id) {
+            seat.priority = priority
+        }
+        for g in self.games.values_mut().filter(|g| g.status != "running") {
+            if let Some(seat) = g.seats.iter_mut().find(|s| s.owner == id) {
+                seat.priority = priority;
+                g.save(&self.db)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn can_see(&self, g: &Game, user: Option<i64>) -> Result<bool> {
+        Ok(!g.private
+            || g.seats.iter().any(|s| Some(s.owner) == user)
+            || self.invited_to(user, &g.id)?)
+    }
+    pub fn change_settings(&mut self, s: Settings) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let mut changes = vec![];
+        let mut allowed = std::collections::HashSet::new();
+        let restrict = s.play == "invited" && self.settings.play != "invited";
+        if restrict {
+            for id in tx
+                .prepare("select distinct owner from redemptions")?
+                .query_map([], |r| r.get::<_, i64>(0))?
+            {
+                allowed.insert(id?);
+            }
+            tx.execute("update accounts set active_script=null where not exists(select 1 from redemptions where owner=accounts.id)",[])?;
+            for game in self.games.values().filter(|g| g.status != "running") {
+                let mut g = game.clone();
+                g.seats.retain(|seat| allowed.contains(&seat.owner));
+                if g.seats.len() == game.seats.len() {
+                    continue;
+                }
+                if g.seats.is_empty() {
+                    g.status = "void".into()
+                } else {
+                    g.host = g.seats[0].name.clone();
+                    g.status = "open".into();
+                }
+                g.save(&tx)?;
+                changes.push(g);
+            }
+        }
+        tx.execute(
+            "insert or replace into settings(rowid,data) values(1,?)",
+            [json!(s).to_string()],
+        )?;
+        tx.commit()?;
+        if restrict {
+            self.queue.retain(|seat| allowed.contains(&seat.owner));
+            for g in changes {
+                if g.status == "void" {
+                    self.games.remove(&g.id);
+                } else {
+                    self.games.insert(g.id.clone(), g);
+                }
+            }
+        }
+        self.settings = s;
+        Ok(())
+    }
     pub fn game_for(&self, id: i64) -> Option<&Game> {
         self.games
             .values()
@@ -102,7 +166,7 @@ impl Core {
         let mut games = vec![];
         for data in self.db.prepare("select data from games order by status in ('open','running','queued') desc,rowid desc limit 200")?.query_map([],|r|r.get::<_,String>(0))?{
  let g:Game=serde_json::from_str(&data?).map_err(|_|missing())?;
- if !g.private||admin||g.seats.iter().any(|s|Some(s.owner)==user){games.push(g.public(user))}
+ if admin||self.can_see(&g,user)?{games.push(g.public(user))}
  }
         Ok(games)
     }
@@ -192,7 +256,7 @@ impl Core {
                 if *k == "matches" && g.started_at.is_none() {
                     return Err(missing());
                 }
-                if g.private && !g.seats.iter().any(|s| Some(s.owner) == user) {
+                if !self.can_see(&g, user)? {
                     return Err(missing());
                 }
                 g.public(user)
@@ -236,7 +300,10 @@ impl Core {
                     return fail(409, "Choose an open game.");
                 }
                 if *act == "join" {
-                    if g.private && b["code"].as_str() != g.code.as_deref() {
+                    if g.private
+                        && b["code"].as_str() != g.code.as_deref()
+                        && !self.invited_to(user, id)?
+                    {
                         return fail(403, "Ask the host for the private game code.");
                     }
                     g.seats.push(self.seat(uid, &b["entry"])?);
