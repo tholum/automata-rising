@@ -1,1182 +1,363 @@
-// Procedural 3D Steampunk Renderer built with Three.js.
-// Zero downloaded assets; instanced rendering for up to 480 units + 8 players at 60 fps.
+// The 3D Arena: turns simulation states (10 a second) into a moving picture.
+// Terrain, models, particles and the final picture live in terrain.ts, models.ts, fx.ts and post.ts.
+// The simulation's (x, y) with y north is (x, height, -y) here.
 
 import * as THREE from 'three';
 import { seatPalette } from '../palette';
-import type { BuildingKind, BuildingView, Fx, MapInfo, RenderState, RenderUnit, UnitKind } from '../types';
+import type { BuildingKind, Fx, MapInfo, RenderState, UnitKind } from '../types';
+import { prefersReducedMotion } from '../ui';
 import type { CameraSnapshot } from './camera';
+import { Effects } from './fx';
+import { ModelBank, SHARED, type Model } from './models';
+import { Post } from './post';
+import { Governor, guessQuality, savedQuality, type QualityLevel, type QualitySetting } from './quality';
 import type { ArenaRenderer } from './renderer2d';
+import { Terrain, noiseTexture, type Look } from './terrain';
 
-const MAX_UNITS_PER_KIND = 220;
-const MAX_STEAM_PUFFS = 120;
-const MAX_TRACERS = 160;
-const MAX_BOOMS = 90;
-const MAX_SHELLS = 96;
-
-function lerpAngle(a: number, b: number, t: number): number {
-  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * t;
+/** what the picture remembers about a unit between states */
+interface UnitVis {
+  id: number; owner: number; kind: UnitKind; x: number; z: number; px: number; pz: number; dir: number; to: number; speed: number; phase: number; aim: number; aimT: number; rec: number; roll: number; hp: number; max: number; flash: number; carry: boolean; puff: number; tick: number; work: number; workDir: number; shots: number;
 }
+interface BuildVis { id: number; owner: number; kind: BuildingKind; x: number; z: number; prog: number; built: number; hp: number; max: number; flash: number; aim: number; aimT: number; rec: number; puff: number; burn: number; busy: boolean; tick: number }
+/** something dead that is still to be seen */
+interface Ghost { model: string; owner: number; x: number; y: number; z: number; dir: number; t: number; life: number; mode: 'soldier' | 'hulk' | 'gyro' | 'building' | 'citadel'; vy: number; roll: number; puff: number }
 
-// Merge multiple non-indexed BufferGeometries (position + normal) into one lightweight BufferGeometry.
-function mergeParts(parts: Array<{ geo: THREE.BufferGeometry; x?: number; y?: number; z?: number; rx?: number; ry?: number; rz?: number; sx?: number; sy?: number; sz?: number }>): THREE.BufferGeometry {
-  const prepared: THREE.BufferGeometry[] = [];
-  let totalVerts = 0;
-
-  for (const p of parts) {
-    const g = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(p.rx ?? 0, p.ry ?? 0, p.rz ?? 0));
-    m.compose(
-      new THREE.Vector3(p.x ?? 0, p.y ?? 0, p.z ?? 0),
-      q,
-      new THREE.Vector3(p.sx ?? 1, p.sy ?? 1, p.sz ?? 1)
-    );
-    g.applyMatrix4(m);
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    totalVerts += g.getAttribute('position').count;
-    prepared.push(g);
-    p.geo.dispose();
-  }
-
-  const pos = new Float32Array(totalVerts * 3);
-  const norm = new Float32Array(totalVerts * 3);
-  let offset = 0;
-  for (const g of prepared) {
-    const pAttr = g.getAttribute('position');
-    const nAttr = g.getAttribute('normal');
-    pos.set(pAttr.array as Float32Array, offset * 3);
-    norm.set(nAttr.array as Float32Array, offset * 3);
-    offset += pAttr.count;
-    g.dispose();
-  }
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-  return merged;
-}
-
-function makeFloorTexture(mapKind: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
-
-  const grad = ctx.createRadialGradient(256, 256, 18, 256, 256, 256);
-  if (mapKind === 'causeway') {
-    grad.addColorStop(0, '#504538');
-    grad.addColorStop(0.65, '#3b3228');
-    grad.addColorStop(1, '#27201a');
-  } else if (mapKind === 'gearworks') {
-    grad.addColorStop(0, '#52473a');
-    grad.addColorStop(0.65, '#3d342a');
-    grad.addColorStop(1, '#29221b');
-  } else {
-    grad.addColorStop(0, '#56493a');
-    grad.addColorStop(0.65, '#40352a');
-    grad.addColorStop(1, '#2a221b');
-  }
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle industrial plates & brass survey rings
-  ctx.strokeStyle = 'rgba(232, 186, 102, 0.24)';
-  ctx.lineWidth = 2;
-  for (const r of [64, 128, 192, 236]) {
-    ctx.beginPath();
-    ctx.arc(256, 256, r, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = 'rgba(255, 224, 160, 0.1)';
-  ctx.lineWidth = 1.2;
-  for (let i = 0; i < 16; i++) {
-    const a = (i * Math.PI * 2) / 16;
-    ctx.beginPath();
-    ctx.moveTo(256 + Math.cos(a) * 32, 256 + Math.sin(a) * 32);
-    ctx.lineTo(256 + Math.cos(a) * 246, 256 + Math.sin(a) * 246);
-    ctx.stroke();
-  }
-  // Faint plate grit
-  for (let i = 0; i < 1200; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,232,186,0.05)' : 'rgba(0,0,0,0.07)';
-    ctx.fillRect(x, y, 2, 2);
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function makeNameBannerSprite(text: string, hexColor: string): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 80;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = 'rgba(14, 11, 8, 0.92)';
-  ctx.strokeStyle = hexColor;
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.roundRect(6, 10, 308, 60, 12);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = hexColor;
-  ctx.fillRect(18, 22, 10, 36);
-
-  ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-  ctx.fillStyle = '#fff5e4';
-  ctx.textBaseline = 'middle';
-  const clipped = text.length > 15 ? `${text.slice(0, 14)}…` : text;
-  ctx.fillText(clipped, 40, 41);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(9.4, 2.35, 1);
-  sprite.position.set(0, 7.1, 0);
-  return sprite;
-}
-
-interface UnitMeshPair {
-  body: THREE.InstancedMesh;
-  team: THREE.InstancedMesh;
-  extra?: THREE.InstancedMesh; // rotor for gyro, cargo nugget for tinker, firebox for furnace
-}
-
-interface RelayVisual {
-  group: THREE.Group;
-  ring: THREE.Mesh;
-  beam: THREE.Mesh;
-  capRing: THREE.Mesh;
-  worth: number;
-}
-
-interface BuildingVisual {
-  group: THREE.Group;
-  kind: BuildingKind;
-  gearRing?: THREE.Mesh;
-  hpBarBg: THREE.Mesh;
-  hpBarFill: THREE.Mesh;
-}
-
-interface ActiveTracer {
-  x1: number; z1: number;
-  x2: number; z2: number;
-  y: number;
-  color: THREE.Color;
-  thick: number;
-  age: number;
-  ttl: number;
-}
-
-interface ActiveBoom {
-  x: number; z: number;
-  size: number;
-  color: THREE.Color;
-  age: number;
-  ttl: number;
-  knockout?: boolean;
-}
-
-interface SteamPuff {
-  x: number; y: number; z: number;
-  vx: number; vy: number; vz: number;
-  age: number;
-  ttl: number;
-  isAether: boolean;
-}
+const R_BUILD: Record<BuildingKind, number> = { citadel: 2.5, boiler: 1.4, pump: 1.4, barracks: 2.0, works: 2.1, skydock: 2.0, tower: 1.0 };
+const RING: Record<UnitKind, number> = { tinker: 0.72, rifleman: 0.78, furnace: 0.95, tank: 1.5, walker: 1.3, gyro: 1.15 };
+const TALL: Record<UnitKind, number> = { tinker: 2.1, rifleman: 2.35, furnace: 2.75, tank: 2.4, walker: 3.8, gyro: 1.5 };
+const MUZZLE: Record<string, number> = { tinker: 0.9, rifleman: 1.35, furnace: 1.4, tank: 1.45, walker: 2.45, gyro: 3.8, tower: 2.35, citadel: 5.2 };
+const STAND = 0.13;
+const TAU = Math.PI * 2;
+const lerpA = (a: number, b: number, k: number): number => { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return a + d * k; };
+const NONE = [0, 0, 0];
 
 export class Renderer3D implements ArenaRenderer {
   readonly kind = '3d' as const;
-  private renderer: THREE.WebGLRenderer;
-  private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
-  private mapGroup = new THREE.Group();
-  private buildingGroup = new THREE.Group();
-  private fxGroup = new THREE.Group();
+  private r: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(40, 16 / 9, 1.5, 600);
+  private sun = new THREE.DirectionalLight(0xffffff, 3);
+  private hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
+  private post: Post;
+  private bank: ModelBank;
+  private fx: Effects;
+  private noise = noiseTexture();
+  private terrain: Terrain | null = null;
+  private vents: THREE.InstancedMesh;
+  private env: THREE.WebGLRenderTarget | null = null;
+  private labels = new Map<number, THREE.Sprite>();
+  private gov: Governor;
+  private setting: QualitySetting = savedQuality();
+  private calm = prefersReducedMotion();
 
-  private unitMeshes!: Record<UnitKind, UnitMeshPair>;
-  private unitBaseRingMesh!: THREE.InstancedMesh;
-  private hpBgMesh!: THREE.InstancedMesh;
-  private hpFillMesh!: THREE.InstancedMesh;
-  private shellMesh!: THREE.InstancedMesh;
-  private shellRingMesh!: THREE.InstancedMesh;
-  private tracerMesh!: THREE.InstancedMesh;
-  private boomMesh!: THREE.InstancedMesh;
-  private steamMesh!: THREE.InstancedMesh;
-
-  private oreMeshes = new Map<number, THREE.Mesh>();
-  private relayVisuals: RelayVisual[] = [];
-  private buildingVisuals = new Map<number, BuildingVisual>();
-
+  private state: RenderState | null = null;
   private names: string[] = [];
-  private prevState: RenderState | null = null;
-  private currState: RenderState | null = null;
-  private prevUnits = new Map<number, RenderUnit>();
-
-  private tracers: ActiveTracer[] = [];
-  private booms: ActiveBoom[] = [];
-  private steamPuffs: SteamPuff[] = [];
-
-  private time = 0;
-  private steamTimer = 0;
-  private dummy = new THREE.Object3D();
-  private tmpColor = new THREE.Color();
-  private tmpVecA = new THREE.Vector3();
-  private tmpVecB = new THREE.Vector3();
-  private upVec = new THREE.Vector3(0, 1, 0);
-
-  // Shared materials
-  private brassMat = new THREE.MeshStandardMaterial({ color: 0xe0ad54, metalness: 0.65, roughness: 0.3 });
-  private darkIronMat = new THREE.MeshStandardMaterial({ color: 0x564b42, metalness: 0.55, roughness: 0.45 });
-  private teamBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.25, roughness: 0.38 });
-  private emberMat = new THREE.MeshStandardMaterial({ color: 0xff8a36, emissive: 0xff6218, emissiveIntensity: 1.8, roughness: 0.28 });
-  private aetherMat = new THREE.MeshStandardMaterial({ color: 0x5cf7e6, emissive: 0x24d6c2, emissiveIntensity: 1.4, roughness: 0.22 });
+  private units = new Map<number, UnitVis>();
+  private builds = new Map<number, BuildVis>();
+  private ghosts: Ghost[] = [];
+  private colors: THREE.Color[] = [];
+  private team: number[][] = [];
+  private time = 0; private w = 800; private h = 500; private loading = false; private gone = false; private lost = false; private emitT = 0;
+  private frustum = new THREE.Frustum();
+  private m = new THREE.Matrix4(); private m2 = new THREE.Matrix4(); private q = new THREE.Quaternion(); private q2 = new THREE.Quaternion(); private e = new THREE.Euler(0, 0, 0, 'YXZ'); private v = new THREE.Vector3(); private s = new THREE.Vector3(); private sphere = new THREE.Sphere();
 
   constructor(container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.28;
-    this.renderer.domElement.className = 'arena-canvas';
-    container.appendChild(this.renderer.domElement);
-
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x14100c);
-    this.scene.fog = new THREE.FogExp2(0x14100c, 0.0024);
-
-    this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 1, 400);
-
-    // Brighter steampunk lighting + strong rim light for crisp unit readability
-    const hemi = new THREE.HemisphereLight(0xfff2dc, 0x4b3f33, 1.45);
-    this.scene.add(hemi);
-
-    const key = new THREE.DirectionalLight(0xffe6ba, 1.95);
-    key.position.set(42, 72, 36);
-    this.scene.add(key);
-
-    const rim = new THREE.DirectionalLight(0x7ad7e8, 0.95);
-    rim.position.set(-50, 34, -44);
-    this.scene.add(rim);
-
-    const warmBack = new THREE.DirectionalLight(0xffb066, 0.55);
-    warmBack.position.set(24, 22, -55);
-    this.scene.add(warmBack);
-
-    this.scene.add(this.mapGroup);
-    this.scene.add(this.buildingGroup);
-    this.scene.add(this.fxGroup);
-
-    this.initInstancedUnits();
-    this.initInstancedFx();
+    this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
+    const el = this.r.domElement; el.className = 'arena-canvas'; container.appendChild(el);
+    this.r.toneMapping = THREE.NoToneMapping; this.r.shadowMap.type = THREE.PCFSoftShadowMap; this.r.info.autoReset = false;
+    this.gov = new Governor(this.setting === 'auto' ? guessQuality(this.r.getContext()) : this.setting, this.setting === 'auto');
+    this.r.shadowMap.enabled = this.gov.level > 0;
+    for (let i = 0; i < 8; i++) { const c = new THREE.Color(seatPalette(i).hexNum), hsl = { h: 0, s: 0, l: 0 }; c.getHSL(hsl); if (i < 7) c.setHSL(hsl.h, Math.min(1, hsl.s * 1.25), hsl.l * 0.96); this.colors.push(c); this.team.push([c.r, c.g, c.b]); }
+    const s = this.sun; s.castShadow = true; s.shadow.bias = -0.0007; s.shadow.normalBias = 0.05; s.shadow.radius = 2.5; this.scene.add(s, s.target, this.hemi); this.scene.fog = new THREE.Fog(0, 60, 200);
+    this.post = new Post(this.r); this.bank = new ModelBank(this.scene); this.fx = new Effects(this.scene, [0, 2, 4][this.gov.level], this.calm);
+    this.vents = this.makeVents(); this.applyQuality();
+    el.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
+    el.addEventListener('webglcontextrestored', () => { this.lost = false; if (this.terrain) this.makeEnv(this.terrain.look); });
   }
 
-  private initInstancedUnits(): void {
-    const makePair = (
-      bodyGeo: THREE.BufferGeometry,
-      teamGeo: THREE.BufferGeometry,
-      extra?: { geo: THREE.BufferGeometry; mat: THREE.Material }
-    ): UnitMeshPair => {
-      const body = new THREE.InstancedMesh(bodyGeo, this.darkIronMat, MAX_UNITS_PER_KIND);
-      const team = new THREE.InstancedMesh(teamGeo, this.teamBaseMat, MAX_UNITS_PER_KIND);
-      body.count = 0;
-      team.count = 0;
-      body.frustumCulled = false;
-      team.frustumCulled = false;
-      this.scene.add(body, team);
-      let extraMesh: THREE.InstancedMesh | undefined;
-      if (extra) {
-        extraMesh = new THREE.InstancedMesh(extra.geo, extra.mat, MAX_UNITS_PER_KIND);
-        extraMesh.count = 0;
-        extraMesh.frustumCulled = false;
-        this.scene.add(extraMesh);
-      }
-      return { body, team, extra: extraMesh };
-    };
+  // ---------- quality
 
-    // 1. Tinker: compact wheeled cart + smokestack + team hood + gold cargo nugget
-    const tinkerBody = mergeParts([
-      { geo: new THREE.BoxGeometry(0.8, 0.38, 0.65), y: 0.28 },
-      { geo: new THREE.CylinderGeometry(0.1, 0.12, 0.55, 6), x: -0.25, y: 0.65 },
-    ]);
-    const tinkerTeam = mergeParts([
-      { geo: new THREE.BoxGeometry(0.55, 0.28, 0.55), x: 0.12, y: 0.55 },
-    ]);
-    const tinkerCargo = new THREE.DodecahedronGeometry(0.28, 0);
-
-    // 2. Rifleman: clockwork automaton + rifle barrel + team pauldron/helmet
-    const rifleBody = mergeParts([
-      { geo: new THREE.CylinderGeometry(0.22, 0.28, 0.72, 6), y: 0.38 },
-      { geo: new THREE.BoxGeometry(0.95, 0.12, 0.12), x: 0.42, y: 0.64, z: 0.16 },
-    ]);
-    const rifleTeam = mergeParts([
-      { geo: new THREE.SphereGeometry(0.26, 7, 5), y: 0.85 },
-      { geo: new THREE.BoxGeometry(0.32, 0.24, 0.58), y: 0.62 },
-    ]);
-
-    // 3. Furnace: stout boiler walker + twin flamethrower nozzles + glowing ember belly
-    const furnaceBody = mergeParts([
-      { geo: new THREE.CylinderGeometry(0.52, 0.58, 0.95, 8), y: 0.52 },
-      { geo: new THREE.CylinderGeometry(0.11, 0.11, 0.65, 6), x: 0.48, y: 0.58, z: 0.32, rz: Math.PI / 2 },
-      { geo: new THREE.CylinderGeometry(0.11, 0.11, 0.65, 6), x: 0.48, y: 0.58, z: -0.32, rz: Math.PI / 2 },
-    ]);
-    const furnaceTeam = mergeParts([
-      { geo: new THREE.ConeGeometry(0.5, 0.42, 8), y: 1.18 },
-    ]);
-    const furnaceCore = new THREE.SphereGeometry(0.38, 7, 6);
-
-    // 4. Tank: iron dreadnought tracks + sloped hull + long brass cannon
-    const tankBody = mergeParts([
-      { geo: new THREE.BoxGeometry(1.75, 0.45, 1.32), y: 0.28 },
-      { geo: new THREE.CylinderGeometry(0.12, 0.15, 1.55, 7), x: 0.95, y: 0.78, rz: Math.PI / 2 },
-    ]);
-    const tankTeam = mergeParts([
-      { geo: new THREE.BoxGeometry(1.05, 0.42, 0.95), x: -0.1, y: 0.72 },
-    ]);
-
-    // 5. Walker: tall mechanical strider + twin rotary gatlings
-    const walkerBody = mergeParts([
-      { geo: new THREE.BoxGeometry(0.26, 0.92, 0.26), y: 0.46, z: 0.38 },
-      { geo: new THREE.BoxGeometry(0.26, 0.92, 0.26), y: 0.46, z: -0.38 },
-      { geo: new THREE.CylinderGeometry(0.11, 0.11, 0.95, 6), x: 0.56, y: 1.05, z: 0.54, rz: Math.PI / 2 },
-      { geo: new THREE.CylinderGeometry(0.11, 0.11, 0.95, 6), x: 0.56, y: 1.05, z: -0.54, rz: Math.PI / 2 },
-    ]);
-    const walkerTeam = mergeParts([
-      { geo: new THREE.BoxGeometry(0.95, 0.68, 0.9), y: 1.12 },
-    ]);
-
-    // 6. Gyro: hovering brass airship/ornithopter + spinning rotor
-    const gyroBody = mergeParts([
-      { geo: new THREE.ConeGeometry(0.45, 1.6, 6), y: 0, rz: -Math.PI / 2 },
-      { geo: new THREE.BoxGeometry(0.38, 0.08, 1.35), x: -0.45, y: 0.06 },
-    ]);
-    const gyroTeam = mergeParts([
-      { geo: new THREE.BoxGeometry(0.75, 0.36, 0.64), x: 0.1, y: 0.12 },
-    ]);
-    const gyroRotor = mergeParts([
-      { geo: new THREE.BoxGeometry(1.9, 0.05, 0.14), y: 0.55 },
-      { geo: new THREE.BoxGeometry(0.14, 0.05, 1.9), y: 0.55 },
-    ]);
-
-    this.unitMeshes = {
-      tinker: makePair(tinkerBody, tinkerTeam, { geo: tinkerCargo, mat: this.brassMat }),
-      rifleman: makePair(rifleBody, rifleTeam),
-      furnace: makePair(furnaceBody, furnaceTeam, { geo: furnaceCore, mat: this.emberMat }),
-      tank: makePair(tankBody, tankTeam),
-      walker: makePair(walkerBody, walkerTeam),
-      gyro: makePair(gyroBody, gyroTeam, { geo: gyroRotor, mat: this.brassMat }),
-    };
-
-    // High-contrast ground base ring under every unit so silhouettes read sharply from afar
-    const unitRingGeo = new THREE.RingGeometry(0.68, 0.95, 16);
-    unitRingGeo.rotateX(-Math.PI / 2);
-    this.unitBaseRingMesh = new THREE.InstancedMesh(
-      unitRingGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
-      480
-    );
-    this.unitBaseRingMesh.count = 0;
-    this.unitBaseRingMesh.frustumCulled = false;
-    this.scene.add(this.unitBaseRingMesh);
-
-    // Instanced floating unit health bars (only rendered when hp < max_hp)
-    const barGeo = new THREE.PlaneGeometry(1.45, 0.22);
-    this.hpBgMesh = new THREE.InstancedMesh(
-      barGeo,
-      new THREE.MeshBasicMaterial({ color: 0x0c0907, side: THREE.DoubleSide }),
-      480
-    );
-    this.hpFillMesh = new THREE.InstancedMesh(
-      barGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }),
-      480
-    );
-    this.hpBgMesh.count = 0;
-    this.hpFillMesh.count = 0;
-    this.hpBgMesh.frustumCulled = false;
-    this.hpFillMesh.frustumCulled = false;
-    this.scene.add(this.hpBgMesh, this.hpFillMesh);
+  get quality(): { setting: QualitySetting; level: QualityLevel; scale: number } { return { setting: this.setting, level: this.gov.level, scale: this.gov.scale }; }
+  setQuality(q: QualitySetting): void { this.setting = q; if (q !== 'auto') this.gov.level = q; this.gov.setAuto(q === 'auto'); this.applyQuality(); }
+  private applyQuality(): void {
+    const q = this.gov.level, sh = [0, 1024, 2048][q], on = q > 0;
+    if (this.r.shadowMap.enabled !== on) { this.r.shadowMap.enabled = on; this.scene.traverse((o) => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && !Array.isArray(m)) m.needsUpdate = true; }); }
+    this.sun.castShadow = on; if (on && this.sun.shadow.mapSize.x !== sh) { this.sun.shadow.mapSize.set(sh, sh); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
+    this.fx.scale = [0.45, 0.75, 1][q] * (this.calm ? 0.6 : 1); this.resize(this.w, this.h);
+  }
+  resize(width: number, height: number): void {
+    this.w = Math.max(1, width); this.h = Math.max(1, height); const q = this.gov.level;
+    const pr = Math.min(Math.min(window.devicePixelRatio || 1, [1, 1.5, 2][q]) * this.gov.scale, Math.sqrt([1.1e6, 2.2e6, 5e6][q] / (this.w * this.h)));
+    this.r.setPixelRatio(pr); this.r.setSize(this.w, this.h, false); this.post.resize(Math.round(this.w * pr), Math.round(this.h * pr), [0, 2, 4][q]);
+    this.camera.aspect = this.w / this.h; this.camera.updateProjectionMatrix();
   }
 
-  private initInstancedFx(): void {
-    this.shellMesh = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.32, 7, 6),
-      new THREE.MeshBasicMaterial({ color: 0xffe08a }),
-      MAX_SHELLS
-    );
-    this.shellMesh.count = 0;
-    this.shellMesh.frustumCulled = false;
+  // ---------- scene
 
-    const ringGeo = new THREE.RingGeometry(0.85, 1.15, 16);
-    ringGeo.rotateX(-Math.PI / 2);
-    this.shellRingMesh = new THREE.InstancedMesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({ color: 0xff7b36, transparent: true, opacity: 0.55, side: THREE.DoubleSide }),
-      MAX_SHELLS
-    );
-    this.shellRingMesh.count = 0;
-    this.shellRingMesh.frustumCulled = false;
-
-    // Tracers & flames (stretched cylinders)
-    const tracerGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 5);
-    this.tracerMesh = new THREE.InstancedMesh(
-      tracerGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }),
-      MAX_TRACERS
-    );
-    this.tracerMesh.count = 0;
-    this.tracerMesh.frustumCulled = false;
-
-    // Explosions / shockwaves
-    this.boomMesh = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(1, 12, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, wireframe: false }),
-      MAX_BOOMS
-    );
-    this.boomMesh.count = 0;
-    this.boomMesh.frustumCulled = false;
-
-    // Delicate wispy steam particles tightly above smokestacks (never stray blobs)
-    this.steamMesh = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(0.28, 7, 6),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false }),
-      MAX_STEAM_PUFFS
-    );
-    this.steamMesh.count = 0;
-    this.steamMesh.frustumCulled = false;
-
-    this.fxGroup.add(this.shellMesh, this.shellRingMesh, this.tracerMesh, this.boomMesh, this.steamMesh);
+  private makeVents(): THREE.InstancedMesh {
+    const g = new THREE.CircleGeometry(1.7, 40).rotateX(-Math.PI / 2);
+    const m = new THREE.InstancedMesh(g, new THREE.ShaderMaterial({ uniforms: { uTime: SHARED.uTime, tNoise: { value: this.noise } }, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6, vertexShader: 'varying vec2 vU,vP; void main(){ vU=position.xz; vec4 w=instanceMatrix*vec4(position,1.); vP=w.xz; gl_Position=projectionMatrix*viewMatrix*w; }', fragmentShader: 'varying vec2 vU,vP; uniform float uTime; uniform sampler2D tNoise; float n(vec2 p){ return texture2D(tNoise,p*.1).r; } void main(){ float r=length(vU); float a=uTime*.5+2.4*(1.-r); vec2 s=mat2(cos(a),-sin(a),sin(a),cos(a))*vU; float w=n(s*2.4)*1.1+.5*n(s*6.+uTime*.4)-.15; float e=r+(n(vU*4.+vP)-.5)*.9; float k=1.-smoothstep(.95,1.5,e); float hot=pow(max(w,0.),3.); gl_FragColor=vec4((vec3(.02,.95,.8)*hot*2.6+vec3(0.,.06,.06))*k+vec3(.0,.10,.09)*(1.-k),max(k,(1.-smoothstep(1.,1.7,r))*.4)); }' }), 40);
+    m.count = 0; m.frustumCulled = false; m.renderOrder = 1; this.scene.add(m); return m;
+  }
+  /** a small painted sky, only used for reflections */
+  private makeEnv(l: Look): void {
+    const pm = new THREE.PMREMGenerator(this.r), sc = new THREE.Scene(), c = l.env.map((h) => new THREE.Color(h)), d = new THREE.Vector3(...l.sunDir).normalize();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 20), new THREE.ShaderMaterial({ side: THREE.BackSide, uniforms: { a: { value: c[0] }, b: { value: c[1] }, g: { value: c[2] }, d: { value: d } }, vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }', fragmentShader: 'varying vec3 p; uniform vec3 a,b,g,d; void main(){ vec3 q = normalize(p); float h = q.y, az = atan(q.z,q.x); vec3 c = mix(a*1.7, b*.9, smoothstep(0.,.55,h)); c = mix(c, g*.55, smoothstep(.02,-.25,h)); c *= .72+.5*smoothstep(-.2,.6,sin(az*3.+h*4.)*sin(az*7.-h*9.)); c += a*9.*pow(max(0.,dot(q,d)),60.) + a*1.6*pow(max(0.,dot(q,d)),5.); float w = smoothstep(.90,.96,sin(az*5.))*smoothstep(.10,.2,h)*smoothstep(.62,.4,h); c += vec3(1.6,1.45,1.25)*w; gl_FragColor = vec4(c,1.); }' }));
+    sc.add(dome); const old = this.env; this.env = pm.fromScene(sc, 0.02); this.scene.environment = this.env.texture; this.scene.environmentIntensity = l.envI; old?.dispose(); dome.geometry.dispose(); (dome.material as THREE.Material).dispose(); pm.dispose();
   }
 
   setMap(map: MapInfo, names: string[]): void {
-    this.names = names;
-    this.prevState = null;
-    this.currState = null;
-    this.prevUnits.clear();
-    this.tracers = [];
-    this.booms = [];
-    this.steamPuffs = [];
+    this.names = names; this.state = null; this.units.clear(); this.builds.clear(); this.ghosts = []; this.fx.reset(); this.clearLabels();
+    this.terrain?.dispose(); const t = (this.terrain = new Terrain(map, this.noise, this.gov.level)), l = t.look; this.scene.add(t.group);
+    this.scene.background = new THREE.Color(l.sky); (this.scene.fog as THREE.Fog).color.setHex(l.fog); this.sun.color.setHex(l.sun); this.sun.intensity = l.sunI; this.hemi.color.setHex(l.hemiSky); this.hemi.groundColor.setHex(l.hemiGround); this.hemi.intensity = l.hemiI; SHARED.uRim.value.setHex(l.rim).multiplyScalar(0.55); this.post.look(l); this.makeEnv(l);
+    t.vents.forEach((p, i) => { this.m.makeTranslation(p.x, 0.04, p.z); this.vents.setMatrixAt(i, this.m); }); this.vents.count = Math.min(40, t.vents.length); this.vents.instanceMatrix.needsUpdate = true;
+    this.gov.rest(90);
+  }
 
-    // Clear previous map meshes
-    while (this.mapGroup.children.length > 0) {
-      const ch = this.mapGroup.children.pop()!;
-      this.mapGroup.remove(ch);
+  // ---------- simulation -> memory
+
+  pushState(st: RenderState): void {
+    const last = this.state, jump = !last || st.tick < last.tick || st.tick > last.tick + 12;
+    if (jump) { this.units.clear(); this.builds.clear(); this.ghosts = []; this.fx.reset(); }
+    this.state = st;
+    for (const u of st.units) {
+      const x = u.x, z = -u.y; let v = this.units.get(u.id);
+      if (!v || v.kind !== u.kind || v.owner !== u.owner) { v = { id: u.id, owner: u.owner, kind: u.kind, x, z, px: x, pz: z, dir: u.dir, to: u.dir, speed: 0, phase: (u.id * 0.618) % 1, aim: u.dir, aimT: 9, rec: 0, roll: 0, hp: u.hp, max: u.max_hp, flash: 0, carry: u.carrying, puff: Math.random(), tick: st.tick, work: 0, workDir: 0, shots: 0 }; this.units.set(u.id, v); }
+      v.px = v.x; v.pz = v.z; v.x = x; v.z = z; const d = Math.hypot(x - v.px, z - v.pz); if (d > 3) { v.px = x; v.pz = z; }
+      v.speed = v.speed * 0.55 + Math.min(8, d * 10) * 0.45; if (d > 0.04) v.to = Math.atan2(-(z - v.pz), x - v.px); else if (v.aimT > 0.8) v.to = u.dir;
+      if (u.hp < v.hp - 0.5) v.flash = 1; v.hp = u.hp; v.max = u.max_hp; v.carry = u.carrying; v.tick = st.tick;
+      if (u.kind === 'tinker') { v.work = 0; if (v.speed < 0.6) { for (const o of st.ores) if (o.amount > 0 && Math.abs(o.x - u.x) < 2.2 && Math.abs(o.y - u.y) < 2.2) { v.work = 1; v.workDir = Math.atan2(o.y - u.y, o.x - u.x); break; } if (!v.work) for (const b of st.buildings) if (b.owner === u.owner && (b.built < 1 || b.hp < b.max_hp) && Math.hypot(b.x - u.x, b.y - u.y) < R_BUILD[b.kind] + 1.8) { v.work = 2; v.workDir = Math.atan2(b.y - u.y, b.x - u.x); break; } } }
     }
-    while (this.buildingGroup.children.length > 0) {
-      const ch = this.buildingGroup.children.pop()!;
-      this.buildingGroup.remove(ch);
+    for (const b of st.buildings) {
+      let v = this.builds.get(b.id);
+      if (!v) { v = { id: b.id, owner: b.owner, kind: b.kind, x: b.x, z: -b.y, prog: b.built >= 1 || jump ? b.built : 0.02, built: b.built, hp: b.hp, max: b.max_hp, flash: 0, aim: Math.random() * TAU, aimT: 9, rec: 0, puff: Math.random(), burn: 0, busy: false, tick: st.tick }; this.builds.set(b.id, v); if (!jump) for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU, r = R_BUILD[b.kind]; this.fx.puff(b.x + Math.cos(a) * r, 0.2, -b.y + Math.sin(a) * r, 0.4, 0.4, 1.2, 0.3, 0.4); } }
+      if (b.built >= 1 && v.built < 1) { this.fx.sparks(v.x, 2.4, v.z, 24, 5, 5, 3.4, 0.9); this.fx.steam(v.x, 1.6, v.z, 12); }
+      if (b.hp < v.hp - 0.5) v.flash = 1; v.hp = b.hp; v.max = b.max_hp; v.built = b.built; v.busy = b.queue.length > 0; v.tick = st.tick;
     }
-    this.oreMeshes.clear();
-    this.relayVisuals = [];
-    this.buildingVisuals.clear();
+    if (!jump) for (const f of st.fx) this.event(f, st);
+    // whatever is gone without a word (its owner was knocked out) still gets an end
+    for (const u of this.units.values()) if (u.tick !== st.tick) { this.units.delete(u.id); if (!jump) this.fx.after(Math.random() * 1.6, () => this.killUnit(u)); }
+    for (const b of this.builds.values()) if (b.tick !== st.tick) { this.builds.delete(b.id); if (!jump) this.killBuilding(b, st.players[b.owner]?.alive === false); }
+  }
 
-    const wr = map.world_radius;
+  private nearestUnit(x: number, z: number, max: number, owner = -1, kind = ''): UnitVis | null { let best: UnitVis | null = null, d = max; for (const u of this.units.values()) { if ((owner >= 0 && u.owner !== owner) || (kind && u.kind !== kind)) continue; const q = Math.abs(u.x - x) + Math.abs(u.z - z); if (q < d) { d = q; best = u; } } return best; }
 
-    // Arena disc floor
-    const floorTex = makeFloorTexture(map.map);
-    const floorGeo = new THREE.CylinderGeometry(wr, wr + 1.5, 1.4, 64);
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: floorTex,
-      roughness: 0.88,
-      metalness: 0.18,
-    });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.position.y = -0.7;
-    this.mapGroup.add(floor);
+  private event(f: Fx, st: RenderState): void {
+    const { fx } = this;
+    switch (f.type) {
+      case 'shot': case 'flame': {
+        const x = f.from.x, z = -f.from.y, tx = f.to.x, tz = -f.to.y, L = Math.hypot(tx - x, tz - z) || 1, ux = (tx - x) / L, uz = (tz - z) / L, kind = f.type === 'flame' ? 'furnace' : f.kind, a = Math.atan2(-uz, ux);
+        let r = 0.6, h = MUZZLE[kind] ?? 1; const b = kind === 'tower' || kind === 'citadel';
+        if (b) { for (const v of this.builds.values()) if (v.owner === f.owner && Math.abs(v.x - x) + Math.abs(v.z - z) < 2.5) { v.aim = a; v.aimT = 0; v.rec = 1; r = kind === 'tower' ? 1.3 : 1.6; break; } }
+        else { const u = this.nearestUnit(x, z, 1.4, f.owner, kind); if (u) { u.aim = a; u.aimT = 0; u.rec = 1; u.shots++; if (u.speed < 0.8) u.to = a; } r = kind === 'tank' ? 2.0 : kind === 'walker' ? 0.95 : kind === 'gyro' ? 1.5 : kind === 'furnace' ? 0.9 : 0.85; }
+        if (!fx.near(x, z) && !fx.near(tx, tz)) return;
+        const tu = this.nearestUnit(tx, tz, 1.2), th = tu?.kind === 'gyro' ? 4.2 : tu ? TALL[tu.kind] * 0.5 : 1.2, side = kind === 'walker' ? (st.tick % 2 ? 0.55 : -0.55) : 0, mx = x + ux * r - uz * side, mz = z + uz * r + ux * side, c = this.team[f.owner] ?? NONE;
+        if (f.type === 'flame') { fx.flame(mx, h * 0.92, mz, tx, 0.6, tz); if (Math.random() < 0.4) fx.flash(tx, 1.4, tz, 0xff7a20, 26, 0.3); }
+        else if (kind === 'tinker') fx.sparks(tx, 0.8, tz, 4, 3);
+        else if (kind === 'tank') { fx.muzzle(mx, h, mz, ux, uz, 1.5); fx.flash(mx, h + 0.4, mz, 0xffb060, 45, 0.16); }
+        else { const big = kind !== 'rifleman'; fx.muzzle(mx, h, mz, ux, uz, big ? 0.75 : 0.55); fx.tracer(mx, h, mz, tx, th, tz, big, c); if (Math.random() < 0.18) fx.flash(mx, h, mz, 0xffc060, 12, 0.08); }
+        return;
+      }
+      case 'boom': if (fx.near(f.at.x, -f.at.y, 12)) fx.explode(f.at.x, 0.1, -f.at.y, Math.max(0.75, f.size * 0.72)); return;
+      case 'death': {
+        const x = f.at.x, z = -f.at.y;
+        if (f.kind in R_BUILD) { for (const b of this.builds.values()) if (b.owner === f.owner && b.kind === f.kind && b.tick !== st.tick && Math.abs(b.x - x) + Math.abs(b.z - z) < 1) { this.builds.delete(b.id); this.killBuilding(b, false); return; } return; }
+        let best: UnitVis | null = null, d = 2.5; for (const u of this.units.values()) if (u.owner === f.owner && u.kind === f.kind && u.tick !== st.tick) { const q = Math.hypot(u.x - x, u.z - z); if (q < d) { d = q; best = u; } }
+        if (best) { this.units.delete(best.id); this.killUnit(best); } return;
+      }
+      case 'knockout': { const x = f.at.x, z = -f.at.y; for (const b of this.builds.values()) if (b.kind === 'citadel' && b.owner === f.seat) this.builds.delete(b.id); this.ghosts.push({ model: 'citadel', owner: f.seat, x, y: STAND, z, dir: 0, t: 0, life: 40, mode: 'citadel', vy: 0, roll: 0, puff: 0 }); this.fx.citadel(x, z, this.team[f.seat] ?? NONE); return; }
+    }
+  }
+  private killUnit(u: UnitVis): void {
+    const { fx } = this, air = u.kind === 'gyro', man = u.kind === 'tinker' || u.kind === 'rifleman' || u.kind === 'furnace', seen = fx.near(u.x, u.z, 10);
+    if (this.ghosts.length > 90) this.ghosts.splice(this.ghosts.findIndex((g) => g.mode !== 'citadel'), 1);
+    this.ghosts.push({ model: u.kind, owner: u.owner, x: u.x, y: air ? this.bank.models.gyro.cfg.lift! : 0, z: u.z, dir: u.dir, t: 0, life: man ? 5 : air ? 9 : 16, mode: man ? 'soldier' : air ? 'gyro' : 'hulk', vy: 0, roll: 0, puff: 0 });
+    if (!seen) return;
+    if (man) { fx.steam(u.x, 1.1, u.z, 4); fx.sparks(u.x, 1.1, u.z, 7, 3.4); if (u.kind === 'furnace') fx.explode(u.x, 0.4, u.z, 0.8); return; }
+    if (air) { fx.explode(u.x, 4.1, u.z, 0.8, false); return; }
+    fx.explode(u.x, 0.5, u.z, 1.35); fx.debris(u.x, 0.8, u.z, 16, 1.2, true);
+  }
+  private killBuilding(b: BuildVis, late: boolean): void {
+    const { fx } = this, r = R_BUILD[b.kind];
+    if (b.kind === 'citadel') return;
+    fx.after(late ? 0.9 + Math.random() * 1.3 : 0, () => { this.ghosts.push({ model: b.kind, owner: b.owner, x: b.x, y: STAND, z: b.z, dir: 0, t: 0, life: 30, mode: 'building', vy: 0, roll: Math.random() < 0.5 ? 1 : -1, puff: 0 }); if (!fx.near(b.x, b.z, 14)) return; for (let i = 0; i < 3 + r; i++) fx.after(i * 0.12, () => fx.explode(b.x + (Math.random() - 0.5) * r * 1.4, 0.4 + Math.random() * 1.6, b.z + (Math.random() - 0.5) * r * 1.4, 0.7 + r * 0.25, i === 0)); fx.debris(b.x, 1.2, b.z, 14 + r * 12, 1.6, true); });
+  }
 
-    // Outer riveted brass ring
-    const rimGeo = new THREE.TorusGeometry(wr + 0.3, 0.85, 10, 72);
-    rimGeo.rotateX(Math.PI / 2);
-    const rim = new THREE.Mesh(rimGeo, this.brassMat);
-    rim.position.y = 0.25;
-    this.mapGroup.add(rim);
+  // ---------- memory -> picture
 
-    // Walls & chasms (Note: world (x, y) maps to 3D (x, height, -y) so +y is north)
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x4b4036, metalness: 0.45, roughness: 0.65 });
-    const chasmMat = new THREE.MeshBasicMaterial({ color: 0x050303 });
-    const emberCrackMat = new THREE.MeshBasicMaterial({ color: 0xd94b20 });
+  private seen = (x: number, y: number, z: number, r: number): boolean => this.frustum.intersectsSphere(this.sphere.set(this.v.set(x, y, z), r));
+  /** detail level from the size on screen */
+  private lod(m: Model, x: number, z: number, big = 1): number {
+    const n = m.lods.length; if (n === 1) return 0;
+    const px = (m.cfg.size * this.h * 1.37) / Math.hypot(x - this.camera.position.x, this.camera.position.y, z - this.camera.position.z), q = this.gov.level, k = [1.9, 1.15, 0.8][q] * big * (this.units.size > 220 ? 1.25 : 1);
+    return Math.min(n - 1, px > 125 * k ? 0 : px > 40 * k ? 1 : 2);
+  }
+  private put(m: Model, lod: number, x: number, y: number, z: number, turn: number, pitch: number, roll: number, scale: number, c: ArrayLike<number>, flash: number, a0: number, a1: number, a2: number, a3: number): void {
+    this.q.setFromEuler(this.e.set(pitch, turn, roll)); if (m.cfg.yaw) this.q.multiply(this.q2.setFromAxisAngle(UP, m.cfg.yaw));
+    this.m.compose(this.v.set(x, y, z), this.q, this.s.setScalar(m.scale * scale)); m.lods[lod].add(this.m, c, flash, a0, a1, a2, a3);
+  }
+  private prop(k: string, x: number, y: number, z: number, turn: number, sx: number, sy: number, sz: number, c: ArrayLike<number> = NONE, a0 = 0, a1 = 0, rx = 0, rz = 0): void { this.q.setFromEuler(this.e.set(rx, turn, rz)); this.bank.props[k].add(this.m.compose(this.v.set(x, y, z), this.q, this.s.set(sx, sy, sz)), c, 0, a0, a1, 1, 0); }
+  /** writes frame numbers for a clip: LOD 0 blends two frames, the others take the nearest */
+  private f0 = 0; private f1 = 0;
+  private clip(m: Model, name: string, t: number, loop: boolean): void { const c = m.clips?.[name]; if (!c) { this.f0 = this.f1 = 0; return; } const f = loop ? ((t * c.fps) % c.n + c.n) % c.n : Math.min(c.n - 1.001, t * c.fps), i = Math.floor(f); this.f0 = c.start + f; this.f1 = c.start + (loop ? (i + 1) % c.n : Math.min(c.n - 1, i + 1)); }
 
-    for (const w of map.walls) {
-      const dx = w.x2 - w.x1;
-      const dy = w.y2 - w.y1;
-      const len = Math.hypot(dx, dy);
-      const cx = (w.x1 + w.x2) * 0.5;
-      const cy = (w.y1 + w.y2) * 0.5;
-      const angle = Math.atan2(dy, dx);
+  render(alpha: number, dt: number, cam: CameraSnapshot): void {
+    if (this.lost || this.gone) return;
+    this.time += dt; const { fx, bank, camera, time } = this; SHARED.uTime.value = time;
+    // camera round the point it looks at; tall screens step back so that the width still shows enough
+    const dist = cam.zoom * 1.18 * (camera.aspect < 1 ? 1 + (1 - camera.aspect) * 0.55 : 1), sh = this.calm ? 0 : fx.shake * Math.min(1.4, dist * 0.02), sx = cam.x + cam.shakeX * 0.4 + Math.sin(time * 47) * sh, sz = -cam.y - cam.shakeY * 0.4 + Math.cos(time * 53) * sh;
+    camera.position.set(sx + Math.sin(cam.yaw) * Math.cos(cam.pitch) * dist, Math.sin(cam.pitch) * dist, sz + Math.cos(cam.yaw) * Math.cos(cam.pitch) * dist); camera.lookAt(sx, 0.6, sz); camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.m2.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const half = dist * 0.5 * Math.max(1, camera.aspect) + 8; fx.focus = { x: sx, z: sz, r: half };
+    const fog = this.scene.fog as THREE.Fog; fog.near = dist * 1.12; fog.far = dist * 3.4 + 70;
+    if (this.terrain) this.light(sx, sz, half, this.terrain.look);
 
-      const g = new THREE.Group();
-      g.position.set(cx, 0, -cy);
-      g.rotation.y = angle;
+    if (this.terrain) { this.terrain.draw(bank.props, time, this.seen); this.ambience(dt); }
+    if (this.state) { this.drawUnits(dt, alpha, cam); this.drawBuildings(dt, cam); this.drawGhosts(dt); this.drawField(this.state, alpha, dt); }
+    bank.commit(); fx.update(dt);
+    this.r.info.reset(); this.post.render(this.scene, camera, time);
+    if (!this.loading) { this.loading = true; void bank.load((o) => { this.scene.add(o); o.visible = true; const p = this.r.compileAsync(o, camera, this.scene); this.scene.remove(o); return p; }, Math.min(4, this.r.capabilities.getMaxAnisotropy()), () => this.gov.rest(12)); }
+  }
+  /** call with the real time between two frames, so that the quality can follow */
+  measure(ms: number): void { if (this.gov.frame(ms)) this.applyQuality(); }
 
-      if (w.chasm) {
-        const rift = new THREE.Mesh(new THREE.BoxGeometry(len + w.r * 1.4, 0.16, w.r * 2.1), chasmMat);
-        rift.position.y = 0.04;
-        const glow = new THREE.Mesh(new THREE.BoxGeometry(len + w.r * 0.6, 0.18, w.r * 0.42), emberCrackMat);
-        glow.position.y = 0.05;
-        g.add(rift, glow);
+  private light(x: number, z: number, half: number, l: Look): void {
+    const s = this.sun, c = s.shadow.camera, e = Math.min(half, 95); s.target.position.set(x, 0, z);
+    // move in whole shadow pixels, or the edges crawl while the camera glides
+    const t = (e * 2) / s.shadow.mapSize.x; s.target.position.x = Math.round(x / t) * t; s.target.position.z = Math.round(z / t) * t;
+    s.position.set(...l.sunDir).normalize().multiplyScalar(90).add(s.target.position); s.target.updateMatrixWorld(); if (Math.abs(c.right - e) > 0.5) { c.left = c.bottom = -e; c.right = c.top = e; c.near = 20; c.far = 190; c.updateProjectionMatrix(); }
+  }
+  private ambience(dt: number): void {
+    const { fx, terrain } = this; this.emitT += dt; if (this.emitT < 0.09 || !terrain) return; this.emitT = 0;
+    for (const e of terrain.emitters) { if (!fx.near(e.x, e.z, 14)) continue; const p = Math.random(); if (e.kind === 'ember' ? p < 0.10 : e.kind === 'smoke' ? p < 0.10 : p < 0.05) { if (e.kind === 'ember') fx.ember(e.x, e.y, e.z); else if (e.kind === 'smoke') fx.puff(e.x, e.y, e.z, e.y < 0 ? 1.3 : 0.5, e.y < 0 ? 0.13 : 0.1, 4.5, 1.1, 0.35); else fx.steam(e.x, e.y, e.z, 7); } }
+    for (const v of terrain.vents) if (fx.near(v.x, v.z, 2) && Math.random() < 0.35) fx.fire.emit({ x: v.x + (Math.random() - 0.5) * 2, y: 0.1, z: v.z + (Math.random() - 0.5) * 2, vy: 1.1 + Math.random(), s0: 0.09, s1: 0.32, life: 1.6, r: 0.15, g: 1.9, b: 1.6, r1: 0, g1: 0.5, b1: 0.6, k: 4 });
+  }
+
+  private drawUnits(dt: number, al: number, cam: CameraSnapshot): void {
+    const { fx, bank, time } = this, blob = this.gov.level === 0 ? 0.62 : 0.34, far = cam.zoom > 75;
+    for (const u of this.units.values()) {
+      const x = u.px + (u.x - u.px) * al, z = u.pz + (u.z - u.pz) * al, m = bank.models[u.kind], air = u.kind === 'gyro', c = this.team[u.owner] ?? NONE;
+      u.aimT += dt; u.rec = Math.max(0, u.rec - dt * 6); u.flash = Math.max(0, u.flash - dt * 6); const old = u.dir; u.dir = lerpA(u.dir, u.work ? u.workDir : u.to, Math.min(1, dt * (air ? 5 : 9)));
+      if (!this.seen(x, air ? 4 : 1, z, 3.5)) continue;
+      const fl = u.flash * 0.22, turn = u.dir + Math.PI / 2, lod = this.lod(m, x, z); let top = TALL[u.kind];
+      fx.marks.add(x, z, RING[u.kind] * (air ? 1.1 : 1.35), NONE, blob * (air ? 0.8 : 1), 1, 0); fx.marks.add(x, z, RING[u.kind], [c[0] * 1.35, c[1] * 1.35, c[2] * 1.35], air ? 0.6 : 0.95, 0, far ? 0.11 : 0.065);
+      if (m.clips || u.kind === 'tinker' || u.kind === 'rifleman' || u.kind === 'furnace') {
+        const walk = u.speed > 0.45; u.phase += dt * (walk ? u.speed * 0.52 : 1);
+        if (walk) this.clip(m, 'walk', u.phase, true); else if (u.aimT < 0.55) this.clip(m, 'attack', 0.25 + u.aimT * 0.9, false); else if (u.work) this.clip(m, 'attack', u.phase * 1.1, true); else this.clip(m, 'idle', u.phase, true);
+        this.put(m, lod, x, m.real ? 0 : Math.abs(Math.sin(u.phase * 7)) * (walk ? 0.1 : 0), z, turn, 0, 0, 1, c, fl, lod ? Math.floor(this.f0) : this.f0, this.f1, 1, 0);
+        if (u.carry) this.prop('nugget', x - Math.cos(u.dir) * 0.42, 1.5, z + Math.sin(u.dir) * 0.42, u.dir + time, 1.25, 1.25, 1.25);
+        if (u.work && Math.random() < dt * 3) fx.sparks(x + Math.cos(u.workDir) * 0.8, 0.8, z - Math.sin(u.workDir) * 0.8, 3, 2.6, 4, 2.6, 0.9);
+      } else if (u.kind === 'tank') {
+        const rel = u.aimT < 2.5 ? u.aim - u.dir : 0; u.roll = lerpA(u.roll, rel, Math.min(1, dt * 8)); const rock = u.rec * u.rec * 0.05, sh = u.speed > 0.3 ? Math.sin(time * 31 + u.id) * 0.012 : 0;
+        this.put(m, lod, x - Math.cos(u.aim) * u.rec * 0.12, sh, z + Math.sin(u.aim) * u.rec * 0.12, turn, -rock, 0, 1, c, fl, 0, u.roll, 1, 0); this.stack(u, x, z, 0.62, 1.9, dt, 0.12);
+        if (u.speed > 0.5 && Math.random() < dt * 5) fx.puff(x - Math.cos(u.dir) * 1.4, 0.15, z + Math.sin(u.dir) * 1.4, 0.3, 0.26, 1, 0.3, 0.3);
+      } else if (u.kind === 'walker') {
+        const amp = Math.min(1, u.speed / 1.6); u.phase += dt * u.speed * 1.55; const face = u.aimT < 1.2 && u.speed < 0.8 ? u.aim + Math.PI / 2 : turn;
+        this.put(m, lod, x, Math.abs(Math.sin(u.phase)) * 0.1 * amp, z, face, u.rec * -0.05, Math.sin(u.phase) * 0.035 * amp, 1, c, fl, u.phase, 0, 1, amp); this.stack(u, x, z, -0.3, 3.4, dt, 0.16);
       } else {
-        const bastion = new THREE.Mesh(new THREE.BoxGeometry(len + w.r * 1.2, 2.3, w.r * 1.85), wallMat);
-        bastion.position.y = 1.15;
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(len + w.r * 1.35, 0.28, w.r * 1.98), this.brassMat);
-        cap.position.y = 2.38;
-        g.add(bastion, cap);
+        const y = m.cfg.lift! + Math.sin(time * 2.2 + u.id) * 0.18, turnRate = Math.max(-1, Math.min(1, (((old - u.dir + 3 * Math.PI) % TAU) - Math.PI) / Math.max(dt, 0.005) / 2.5)); u.roll += (turnRate * 0.5 - u.roll) * Math.min(1, dt * 4);
+        this.put(m, lod, x, y - 0.6, z, turn, Math.min(0.24, u.speed * 0.045), u.roll, 1, c, fl, 0, time * 27 + u.id, 1, 0); top += y - 0.3;
+        // its colour also hangs in the air, tied to the shadow on the ground
+        if (lod < 2) fx.fire.emit({ x: x - Math.cos(u.dir) * 1.6, y, z: z + Math.sin(u.dir) * 1.6, s0: 0.16, s1: 0.05, life: 0.35, r: c[0] * 1.6, g: c[1] * 1.6, b: c[2] * 1.6, a: 0.5 * Math.min(1, dt * 60), k: 4 });
       }
-      this.mapGroup.add(g);
+      const f = u.hp / u.max; if (f < 0.995 && !far) fx.bars.add(x, top + 0.35, z, u.kind === 'tank' || u.kind === 'walker' ? 0.95 : 0.65, f, f > 0.35 ? [c[0] * 1.2, c[1] * 1.2, c[2] * 1.2] : [0.95, 0.09, 0.03]);
+      if (f < 0.45 && Math.random() < dt * 4 && (u.kind === 'tank' || u.kind === 'walker' || air)) fx.puff(x, air ? m.cfg.lift! : 1.6, z, 0.3, 0.09, 1.6, 1.1, 0.55);
     }
+  }
+  private stack(u: UnitVis, x: number, z: number, back: number, h: number, dt: number, s: number): void { u.puff += dt * (u.speed > 0.4 ? 4 : 1.2) * this.fx.scale; if (u.puff > 1) { u.puff = 0; this.fx.puff(x - Math.cos(u.dir) * back, h, z + Math.sin(u.dir) * back, s, 0.28, 1.5, 1, 0.32); } }
 
-    // Aether vents
-    for (const v of map.vents) {
-      const g = new THREE.Group();
-      g.position.set(v.x, 0.05, -v.y);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.24, 6, 16), this.darkIronMat);
-      ring.rotation.x = Math.PI / 2;
-      const core = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.22, 12), this.aetherMat);
-      g.add(ring, core);
-      this.mapGroup.add(g);
+  private drawBuildings(dt: number, cam: CameraSnapshot): void {
+    const { fx, bank, time } = this, shown = new Set<number>(), face = 0.35;
+    for (const b of this.builds.values()) {
+      const m = bank.models[b.kind], r = R_BUILD[b.kind], c = this.team[b.owner] ?? NONE, vis = this.seen(b.x, 2, b.z, r + 5);
+      b.prog += (Math.max(0.05, b.built) - b.prog) * Math.min(1, dt * 5); b.flash = Math.max(0, b.flash - dt * 5); b.aimT += dt; b.rec = Math.max(0, b.rec - dt * 7);
+      if (b.kind === 'citadel') { this.label(b); shown.add(b.owner); }
+      if (!vis) continue;
+      const lod = this.lod(m, b.x, b.z, 2), p = b.prog > 0.995 ? 1 : b.prog, fl = b.flash * 0.1, H = m.dim[1] * m.scale, busy = b.busy && b.built >= 1;
+      fx.marks.add(b.x, b.z, r * 1.75, NONE, 0.62, 1, 0); this.prop('plinth', b.x, 0, b.z, 0, r * 1.24, 1, r * 1.24, c);
+      this.put(m, lod, b.x, STAND, b.z, 0, 0, 0, 1 + (busy ? Math.sin(time * 9) * 0.004 : 0), c, fl, 0, 0, p, 0);
+      if (b.kind === 'citadel') for (const [fx2, fz, k] of FLAGS) this.prop('flag', b.x + fx2, STAND, b.z + fz, face, 1.5 * k, 1.5 * k, 1.5 * k, c, fx2 * 3);
+      else if (p === 1) this.prop('flag', b.x - r * 0.98, STAND, b.z + r * 0.62, face, 1.15, 1.15, 1.15, c, b.id);
+      if (b.kind === 'tower' && p > 0.9) { const g = bank.models.gun; if (b.aimT > 3) b.aim += dt * 0.35; this.put(g, Math.min(lod, g.lods.length - 1), b.x - Math.cos(b.aim) * b.rec * 0.18, STAND + H - 0.12, b.z + Math.sin(b.aim) * b.rec * 0.18, b.aim + Math.PI / 2, 0, 0, 1, c, fl, 0, 0, 1, 0); }
+      if (b.built < 1) {
+        const w = Math.max(m.dim[0], 0.4) * m.scale + 0.7, d = Math.max(m.dim[2], 0.4) * m.scale + 0.7; this.prop('scaffold', b.x, STAND, b.z, 0, w, H * 1.02, d); this.prop('crane', b.x + w * 0.5 + 0.4, 0, b.z - d * 0.4, 0, 1, Math.max(1, H / 3.6), 1, c, 0, 2.6 + Math.sin(time * 0.7 + b.id) * 0.9);
+        if (Math.random() < dt * 9) { const a = Math.random() * TAU; fx.sparks(b.x + (Math.cos(a) * w) / 2, STAND + H * p, b.z + (Math.sin(a) * d) / 2, 5, 2.4, 5, 3, 1); }
+        continue;
+      }
+      const f = b.hp / b.max; b.puff += dt * (b.kind === 'boiler' ? 4 : busy ? 5 : b.kind === 'citadel' ? 3 : 1.4) * fx.scale;
+      if (b.puff > 1 && m.cfg.smoke && m.tops.length) { b.puff = 0; const t = m.tops[Math.floor(Math.random() * Math.min(m.cfg.smoke, m.tops.length))]; fx.puff(b.x + t[0] * m.scale, STAND + t[1] * m.scale, b.z + t[2] * m.scale, 0.27, busy || b.kind === 'boiler' ? 0.3 : 0.5, 3.4, 1.1, 0.36); }
+      if (busy && (b.kind === 'works' || b.kind === 'barracks') && Math.random() < dt * 2.2) fx.sparks(b.x + (Math.random() - 0.5) * 2, 0.8, b.z + r, 5, 3);
+      if (b.kind === 'pump' && Math.random() < dt * 5) fx.fire.emit({ x: b.x + (Math.random() - 0.5) * 2.4, y: 0.4, z: b.z + (Math.random() - 0.5) * 2.4, vy: 1.3, s0: 0.1, s1: 0.3, life: 1.4, r: 0.1, g: 1.8, b: 1.5, k: 4 });
+      if (f < 0.7 && Math.random() < dt * (f < 0.35 ? 20 : 8) * fx.scale) { const n = f < 0.35 ? 3 : 1, i = Math.floor(Math.random() * n), ox = Math.sin(b.id * 7 + i * 2.1) * r * 0.55, oz = Math.cos(b.id * 5 + i * 2.6) * r * 0.55, y = H * (0.45 + 0.12 * i); fx.puff(b.x + ox, y + 0.5, b.z + oz, 0.5, 0.075, 2.8, 1.7, 0.7); if (f < 0.5) for (let k = 0; k < 2; k++) fx.fire.emit({ x: b.x + ox + (Math.random() - 0.5) * 0.6, y, z: b.z + oz + (Math.random() - 0.5) * 0.6, vy: 2, s0: 0.5, s1: 0.2, life: 0.7, r: 3.2, g: 1.1, b: 0.2, r1: 1, g1: 0.1, b1: 0, k: 7 }); }
+      if (f < 0.995) fx.bars.add(b.x, H + (b.kind === 'citadel' ? 1.0 : b.kind === 'tower' ? 2 : 0.7), b.z, b.kind === 'citadel' ? 2.1 : 1.3, f, f > 0.35 ? [c[0] * 1.2, c[1] * 1.2, c[2] * 1.2] : [0.95, 0.09, 0.03]);
     }
+    for (const [seat, s] of this.labels) if (!shown.has(seat)) s.visible = false;
+    void cam;
+  }
 
-    // Ore piles
-    const oreGeo = mergeParts([
-      { geo: new THREE.DodecahedronGeometry(0.95, 0), y: 0.55 },
-      { geo: new THREE.DodecahedronGeometry(0.65, 0), x: 0.72, y: 0.4, z: 0.35 },
-      { geo: new THREE.DodecahedronGeometry(0.58, 0), x: -0.65, y: 0.38, z: -0.4 },
-    ]);
-    const oreMat = new THREE.MeshStandardMaterial({
-      color: 0xe3b149,
-      emissive: 0x5c3e08,
-      emissiveIntensity: 0.45,
-      metalness: 0.78,
-      roughness: 0.28,
+  private drawGhosts(dt: number): void {
+    const { fx, bank } = this;
+    for (const g of this.ghosts) {
+      g.t += dt; const m = bank.models[g.model], c = this.team[g.owner] ?? NONE, end = Math.max(0, g.t - (g.life - 2.5)) * 0.8; if (!this.seen(g.x, 1, g.z, 7)) continue;
+      if (g.mode === 'soldier') { this.clip(m, 'death', g.t, false); const lod = this.lod(m, g.x, g.z), b = m.real ? 0 : Math.min(1.5, g.t * 4); this.put(m, lod, g.x, -end * 0.4, g.z, g.dir + Math.PI / 2, -b, 0, 1, c, -Math.min(0.55, g.t * 0.3), lod ? Math.floor(this.f0) : this.f0, this.f1, 1, 0); }
+      else if (g.mode === 'hulk') { g.puff += dt * (g.t < 9 ? 5 : 1.5) * fx.scale; if (g.puff > 1) { g.puff = 0; fx.puff(g.x, 1.3, g.z, 0.42, 0.07, 2.6, 1.5, 0.6); if (g.t < 6) fx.fire.emit({ x: g.x + (Math.random() - 0.5) * 0.7, y: 0.9, z: g.z + (Math.random() - 0.5) * 0.7, vy: 1.6, s0: 0.45, s1: 0.15, life: 0.7, r: 3, g: 1, b: 0.2, r1: 1, g1: 0.1, b1: 0, k: 7 }); } this.put(m, Math.max(1, this.lod(m, g.x, g.z)) % m.lods.length, g.x, -0.12 - end * 0.7, g.z, g.dir + Math.PI / 2, g.model === 'walker' ? Math.min(1.35, g.t * g.t * 2.2) : 0.07, 0.12, 1, c, -0.92, 0, g.owner + 0.6, 1, 0); }
+      else if (g.mode === 'gyro') { if (g.y > 0.1) { g.vy += 6 * dt; g.y -= g.vy * dt; g.dir += dt * 7; g.x += Math.cos(g.dir) * dt * 1.5; g.z -= Math.sin(g.dir) * dt * 1.5; if (Math.random() < dt * 30) fx.puff(g.x, g.y + 0.3, g.z, 0.35, 0.08, 1.4, 0.4, 0.6); if (g.y <= 0.1) { g.y = 0; fx.explode(g.x, 0.2, g.z, 1.1); fx.debris(g.x, 0.5, g.z, 10, 1, true); } } this.put(m, Math.min(1, m.lods.length - 1), g.x, g.y - 0.2 - end * 0.6, g.z, g.dir + Math.PI / 2, 0.15, g.y > 0.1 ? 0.3 : 0.45, 1, c, -0.85, 0, g.dir * 3, 1, 0); }
+      else {
+        const cit = g.mode === 'citadel', H = m.dim[1] * m.scale, r = R_BUILD[g.model as BuildingKind], wait = cit ? 0.98 : 0.05, k = Math.min(1, Math.max(0, g.t - wait) / (cit ? 0.5 : 1.1));
+        this.prop('plinth', g.x, -end * 0.1, g.z, 0, r * 1.24, 1, r * 1.24, k > 0.5 ? DEAD : c);
+        if (k < 1) { const shakeK = cit && g.t < wait ? g.t / wait : 0; this.put(m, Math.min(1, m.lods.length - 1), g.x + Math.sin(g.t * 60) * 0.08 * shakeK, STAND - H * 0.75 * k * k, g.z + Math.cos(g.t * 71) * 0.08 * shakeK, 0, k * 0.12, k * 0.2 * (g.roll || 1), 1 + shakeK * 0.03, c, cit && g.t < wait ? shakeK * shakeK * 1.6 : -k * 0.8, 0, 0, 1, 0); }
+        else { const n = cit ? 7 : 2 + Math.round(r); for (let i = 0; i < n; i++) { const a = i * 2.4 + g.x, d = r * (0.25 + 0.6 * ((i * 0.37) % 1)), s = r * (0.34 + 0.3 * ((i * 0.61) % 1)); this.prop(i % 3 ? 'hulk' : 'slagrock', g.x + Math.cos(a) * d, STAND - end * 0.4, g.z + Math.sin(a) * d, a * 3, s * 1.3, s * (i % 3 ? 1.2 : 0.7), s * 1.1, NONE, 0, 0, Math.sin(a * 5) * 0.3, Math.cos(a * 3) * 0.3); }
+          g.puff += dt * (cit ? 9 : 4) * fx.scale * (g.t < 14 ? 1 : 0.3); if (g.puff > 1) { g.puff = 0; const a = Math.random() * TAU, d = Math.random() * r * 0.8; fx.puff(g.x + Math.cos(a) * d, 0.8, g.z + Math.sin(a) * d, cit ? 0.95 : 0.55, 0.06, cit ? 5 : 3.2, 2, 0.62); if (g.t < 12) for (let i = 0; i < 2; i++) fx.fire.emit({ x: g.x + Math.cos(a) * d, y: 0.5, z: g.z + Math.sin(a) * d, vy: 2.2, s0: cit ? 0.9 : 0.55, s1: 0.2, life: 0.9, r: 3, g: 1, b: 0.18, r1: 1, g1: 0.1, b1: 0, k: 7 }); } }
+      }
+    }
+    this.ghosts = this.ghosts.filter((g) => g.t < g.life);
+  }
+
+  private drawField(st: RenderState, al: number, dt: number): void {
+    const { fx, bank, time } = this, ore = bank.models.ore, now = st.tick - 1 + al;
+    for (const o of st.ores) if (o.amount > 0 && this.seen(o.x, 0.5, -o.y, 2)) { const s = 0.5 + 0.5 * Math.min(1, o.amount / 1000); fx.marks.add(o.x, -o.y, 1.7 * s, NONE, 0.5, 1, 0); this.put(ore, this.lod(ore, o.x, -o.y, 1.6), o.x, -0.12, -o.y, o.id * 2.4, 0, 0, s, NONE, 0, 0, 0, 1, 0); if (Math.random() < dt * 0.4) fx.fire.emit({ x: o.x + Math.random() - 0.5, y: 0.6 + Math.random() * 0.8, z: -o.y + Math.random() - 0.5, s0: 0.03, s1: 0.24, life: 0.5, r: 4, g: 2.8, b: 0.9, k: 4 }); }
+    st.relays.forEach((r) => {
+      const x = r.x, z = -r.y, k = r.worth > 1 ? 1.4 : 1.12; if (!this.seen(x, 6, z, 14)) return;
+      const c = r.owner !== null ? this.team[r.owner] : NEUTRAL, own = r.owner !== null;
+      fx.marks.add(x, z, 2.7 * k, NONE, 0.55, 1, 0); this.prop('relay', x, 0, z, 0.4, k, k, k, c); const y = 4.55 * k; this.prop('hoop', x, y, z, time * 0.9, k, k, k, c, 0, 0, 0.5, 0); this.prop('hoop', x, y, z, -time * 1.3, k * 1.35, k * 1.35, k * 1.35, c, 0, 0, -0.35, 0.4);
+      fx.marks.add(x, z, 5, c, own ? 0.75 : 0.3, 2, 0.07, own ? 36 : 24, own ? 0.6 : 0.15);
+      if (own) { const cc = this.colors[r.owner!]; fx.beam(x, y, z, 0.62 * k, 26, cc, 1.5); fx.beam(x, y, z, 0.2 * k, 30, cc, 4); if (Math.random() < dt * 5) fx.fire.emit({ x: x + (Math.random() - 0.5) * 0.8, y, z: z + (Math.random() - 0.5) * 0.8, vy: 4 + Math.random() * 3, s0: 0.12, s1: 0.03, life: 1.8, r: c[0] * 4, g: c[1] * 4, b: c[2] * 4, k: 4 }); }
+      if (r.capturing !== null) { const q = this.team[r.capturing]; fx.marks.add(x, z, 4.6, [q[0] * 1.8, q[1] * 1.8, q[2] * 1.8], 1, 3, 0.17, r.progress); }
     });
-    for (const o of map.ores) {
-      const mesh = new THREE.Mesh(oreGeo, oreMat);
-      mesh.position.set(o.x, 0, -o.y);
-      this.mapGroup.add(mesh);
-      this.oreMeshes.set(o.id, mesh);
-    }
-
-    // Relays
-    map.relays.forEach((pt, idx) => {
-      const isCentre = idx === 0;
-      const g = new THREE.Group();
-      g.position.set(pt.x, 0, -pt.y);
-
-      const base = new THREE.Mesh(
-        new THREE.CylinderGeometry(isCentre ? 1.85 : 1.35, isCentre ? 2.2 : 1.65, 0.55, 8),
-        this.darkIronMat
-      );
-      base.position.y = 0.28;
-
-      const spire = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.22, 0.52, isCentre ? 5.2 : 3.8, 8),
-        this.brassMat
-      );
-      spire.position.y = isCentre ? 2.7 : 2.0;
-
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(isCentre ? 1.45 : 1.05, 0.14, 7, 18),
-        this.brassMat
-      );
-      ring.position.y = isCentre ? 4.2 : 3.1;
-
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(isCentre ? 0.55 : 0.35, isCentre ? 0.8 : 0.5, 22, 10, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0xd4a24c,
-          transparent: true,
-          opacity: 0.18,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        })
-      );
-      beam.position.y = 11.5;
-
-      const capRingGeo = new THREE.RingGeometry(isCentre ? 4.8 : 4.2, isCentre ? 5.2 : 4.55, 28);
-      capRingGeo.rotateX(-Math.PI / 2);
-      const capRing = new THREE.Mesh(
-        capRingGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xd4a24c,
-          transparent: true,
-          opacity: 0.35,
-          side: THREE.DoubleSide,
-        })
-      );
-      capRing.position.y = 0.08;
-
-      g.add(base, spire, ring, beam, capRing);
-      this.mapGroup.add(g);
-      this.relayVisuals.push({ group: g, ring, beam, capRing, worth: isCentre ? 2 : 1 });
-    });
-  }
-
-  pushState(state: RenderState): void {
-    this.prevState = this.currState;
-    this.prevUnits.clear();
-    if (this.prevState) {
-      for (const u of this.prevState.units) this.prevUnits.set(u.id, u);
-    }
-    this.currState = state;
-
-    for (const fx of state.fx) {
-      this.ingestFx(fx);
-    }
-
-    // Update ores scale
-    for (const o of state.ores) {
-      const mesh = this.oreMeshes.get(o.id);
-      if (!mesh) continue;
-      if (o.amount <= 0) {
-        mesh.visible = false;
-      } else {
-        mesh.visible = true;
-        const s = 0.45 + Math.min(1, o.amount / 2200) * 0.72;
-        mesh.scale.set(s, s, s);
-      }
-    }
-
-    // Update relay owner colours & beams
-    state.relays.forEach((r, idx) => {
-      const vis = this.relayVisuals[idx];
-      if (!vis) return;
-      const beamMat = vis.beam.material as THREE.MeshBasicMaterial;
-      const capMat = vis.capRing.material as THREE.MeshBasicMaterial;
-      if (r.owner !== null) {
-        const pal = seatPalette(r.owner);
-        beamMat.color.setHex(pal.hexNum);
-        beamMat.opacity = vis.worth > 1 ? 0.46 : 0.34;
-        capMat.color.setHex(pal.hexNum);
-        capMat.opacity = 0.72;
-      } else if (r.capturing !== null) {
-        const pal = seatPalette(r.capturing);
-        beamMat.color.setHex(pal.hexNum);
-        beamMat.opacity = 0.14 + r.progress * 0.22;
-        capMat.color.setHex(pal.hexNum);
-        capMat.opacity = 0.35 + r.progress * 0.4;
-      } else {
-        beamMat.color.setHex(0xd4a24c);
-        beamMat.opacity = 0.12;
-        capMat.color.setHex(0xd4a24c);
-        capMat.opacity = 0.25;
-      }
-    });
-
-    this.syncBuildings(state.buildings);
-  }
-
-  private ingestFx(fx: Fx): void {
-    if (fx.type === 'shot') {
-      const pal = seatPalette(fx.owner);
-      this.tracers.push({
-        x1: fx.from.x, z1: -fx.from.y,
-        x2: fx.to.x, z2: -fx.to.y,
-        y: fx.kind === 'gyro' ? 3.0 : fx.kind === 'tower' || fx.kind === 'citadel' ? 2.4 : 0.9,
-        color: new THREE.Color(fx.kind === 'tank' ? 0xffe08a : pal.glowHex),
-        thick: fx.kind === 'tank' ? 0.3 : 0.12,
-        age: 0,
-        ttl: 0.16,
-      });
-    } else if (fx.type === 'flame') {
-      this.tracers.push({
-        x1: fx.from.x, z1: -fx.from.y,
-        x2: fx.to.x, z2: -fx.to.y,
-        y: 0.75,
-        color: new THREE.Color(0xff771f),
-        thick: 0.55,
-        age: 0,
-        ttl: 0.22,
-      });
-    } else if (fx.type === 'boom') {
-      this.booms.push({
-        x: fx.at.x, z: -fx.at.y,
-        size: fx.size,
-        color: new THREE.Color(0xff9b38),
-        age: 0,
-        ttl: 0.52,
-      });
-    } else if (fx.type === 'death') {
-      const pal = seatPalette(fx.owner);
-      this.booms.push({
-        x: fx.at.x, z: -fx.at.y,
-        size: 1.35,
-        color: new THREE.Color(pal.glowHex),
-        age: 0,
-        ttl: 0.35,
-      });
-    } else if (fx.type === 'knockout') {
-      this.booms.push({
-        x: fx.at.x, z: -fx.at.y,
-        size: 16,
-        color: new THREE.Color(0xffb44c),
-        age: 0,
-        ttl: 1.6,
-        knockout: true,
-      });
-    }
-    if (this.tracers.length > MAX_TRACERS) this.tracers.splice(0, this.tracers.length - MAX_TRACERS);
-    if (this.booms.length > MAX_BOOMS) this.booms.splice(0, this.booms.length - MAX_BOOMS);
-  }
-
-  private syncBuildings(buildings: BuildingView[]): void {
-    const aliveIds = new Set<number>();
-    for (const b of buildings) {
-      aliveIds.add(b.id);
-      let vis = this.buildingVisuals.get(b.id);
-      if (!vis) {
-        vis = this.createBuildingVisual(b);
-        this.buildingGroup.add(vis.group);
-        this.buildingVisuals.set(b.id, vis);
-      }
-      vis.group.position.set(b.x, 0, -b.y);
-      const scaleY = 0.28 + b.built * 0.72;
-      vis.group.scale.set(1, scaleY, 1);
-
-      const damaged = b.hp < b.max_hp;
-      vis.hpBarBg.visible = damaged;
-      vis.hpBarFill.visible = damaged;
-      if (damaged) {
-        const frac = Math.max(0.02, b.hp / b.max_hp);
-        vis.hpBarFill.scale.x = frac;
-        vis.hpBarFill.position.x = -(1 - frac) * 1.4;
-      }
-    }
-
-    for (const [id, vis] of this.buildingVisuals.entries()) {
-      if (!aliveIds.has(id)) {
-        this.buildingGroup.remove(vis.group);
-        this.buildingVisuals.delete(id);
-      }
+    for (const s of st.shells) {
+      const p = Math.max(0, Math.min(1, (now - s.start_tick) / Math.max(1, s.land_tick - s.start_tick))), c = this.team[s.owner] ?? NONE, tx = s.to.x, tz = -s.to.y, L = Math.hypot(tx - s.from.x, tz + s.from.y);
+      if (this.seen(tx, 0, tz, 3)) fx.marks.add(tx, tz, 1.5, [1.6 + c[0], 0.35 + c[1] * 0.6, 0.08 + c[2] * 0.6], 0.55 + p * 0.45, 4, 0.06, p, 0, 0.07);
+      const x = s.from.x + (tx - s.from.x) * p, z = -s.from.y + (tz + s.from.y) * p, y = 1.4 * (1 - p) + 0.2 * p + Math.sin(p * Math.PI) * (1.6 + L * 0.28); if (!this.seen(x, y, z, 1)) continue;
+      this.prop('shell', x, y, z, time * 9, 1.5, 1.5, 1.5); fx.fire.emit({ x, y, z, s0: 0.3, s1: 0.08, life: 0.24, r: 4.5, g: 1.7, b: 0.35, a: Math.min(1, dt * 50), k: 4 }); if (Math.random() < dt * 34 * fx.scale) fx.smoke.emit({ x, y, z, s0: 0.12, s1: 0.5, life: 0.9, r: 0.42, g: 0.39, b: 0.36, a: 0.45, k: Math.floor(Math.random() * 4) });
     }
   }
 
-  private createBuildingVisual(b: BuildingView): BuildingVisual {
-    const pal = seatPalette(b.owner);
-    const teamMat = new THREE.MeshStandardMaterial({ color: pal.hexNum, metalness: 0.35, roughness: 0.42 });
-    const g = new THREE.Group();
-    let gearRing: THREE.Mesh | undefined;
-
-    switch (b.kind) {
-      case 'citadel': {
-        const base = new THREE.Mesh(new THREE.CylinderGeometry(2.55, 2.95, 1.9, 8), this.darkIronMat);
-        base.position.y = 0.95;
-        const crown = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.1, 1.2, 8), teamMat);
-        crown.position.y = 2.4;
-        const furnace = new THREE.Mesh(new THREE.SphereGeometry(1.15, 10, 8), this.emberMat);
-        furnace.position.y = 3.1;
-        gearRing = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.22, 6, 16), this.brassMat);
-        gearRing.rotation.x = Math.PI / 2;
-        gearRing.position.y = 2.05;
-        // Banner pole + flag
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 4.4, 6), this.brassMat);
-        pole.position.set(1.85, 3.2, 0);
-        const flag = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.95, 0.08), teamMat);
-        flag.position.set(2.55, 4.85, 0);
-        const label = makeNameBannerSprite(this.names[b.owner] ?? `Bot ${b.owner + 1}`, pal.hex);
-        g.add(base, crown, furnace, gearRing, pole, flag, label);
-        break;
-      }
-      case 'boiler': {
-        const tank1 = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 1.8, 10), this.brassMat);
-        tank1.position.set(-0.55, 0.9, 0);
-        const tank2 = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 1.8, 10), this.brassMat);
-        tank2.position.set(0.55, 0.9, 0);
-        const band = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.38, 1.35), teamMat);
-        band.position.y = 1.05;
-        const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.4, 7), this.darkIronMat);
-        stack.position.set(0, 2.1, 0);
-        g.add(tank1, tank2, band, stack);
-        break;
-      }
-      case 'pump': {
-        const derrick = new THREE.Mesh(new THREE.ConeGeometry(1.25, 2.8, 4), this.darkIronMat);
-        derrick.position.y = 1.4;
-        const core = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 2.2, 8), this.aetherMat);
-        core.position.y = 1.1;
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.32, 8), teamMat);
-        cap.position.y = 2.65;
-        g.add(derrick, core, cap);
-        break;
-      }
-      case 'barracks': {
-        const hall = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.4, 2.3), this.darkIronMat);
-        hall.position.y = 0.7;
-        const roof = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 3.25, 8, 1, false, 0, Math.PI), teamMat);
-        roof.rotation.z = Math.PI / 2;
-        roof.position.y = 1.35;
-        const glow = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.65, 2.36), this.emberMat);
-        glow.position.y = 0.65;
-        g.add(hall, roof, glow);
-        break;
-      }
-      case 'works': {
-        const main = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.75, 2.8), this.darkIronMat);
-        main.position.y = 0.88;
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.42, 2.95), teamMat);
-        trim.position.y = 1.82;
-        const stack1 = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 2.2, 7), this.brassMat);
-        stack1.position.set(-1.1, 2.7, -0.8);
-        const stack2 = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 2.0, 7), this.brassMat);
-        stack2.position.set(-0.3, 2.6, -0.8);
-        g.add(main, trim, stack1, stack2);
-        break;
-      }
-      case 'skydock': {
-        const deck = new THREE.Mesh(new THREE.CylinderGeometry(1.85, 2.1, 0.65, 12), this.darkIronMat);
-        deck.position.y = 0.35;
-        const pad = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.16, 6, 18), teamMat);
-        pad.rotation.x = Math.PI / 2;
-        pad.position.y = 0.72;
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.32, 7, 6), this.emberMat);
-        beacon.position.set(1.5, 1.15, 0);
-        g.add(deck, pad, beacon);
-        break;
-      }
-      case 'tower': {
-        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.92, 2.8, 8), this.darkIronMat);
-        shaft.position.y = 1.4;
-        const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.72, 0.72, 8), teamMat);
-        turret.position.y = 3.0;
-        const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 1.45, 6), this.brassMat);
-        gun.rotation.z = Math.PI / 2;
-        gun.position.set(0.65, 3.05, 0);
-        g.add(shaft, turret, gun);
-        break;
-      }
-    }
-
-    const barY = b.kind === 'citadel' ? 4.9 : 3.4;
-    const hpBarBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.8, 0.32),
-      new THREE.MeshBasicMaterial({ color: 0x0c0907, side: THREE.DoubleSide })
-    );
-    hpBarBg.position.set(0, barY, 0);
-    hpBarBg.visible = false;
-
-    const hpBarFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.8, 0.32),
-      new THREE.MeshBasicMaterial({ color: pal.hexNum, side: THREE.DoubleSide })
-    );
-    hpBarFill.position.set(0, barY, 0.02);
-    hpBarFill.visible = false;
-    g.add(hpBarBg, hpBarFill);
-
-    return { group: g, kind: b.kind, gearRing, hpBarBg, hpBarFill };
+  private label(b: BuildVis): void {
+    let s = this.labels.get(b.owner);
+    if (!s) { s = nameplate(this.names[b.owner] ?? `Bot ${b.owner + 1}`, seatPalette(b.owner).hex); this.labels.set(b.owner, s); this.scene.add(s); }
+    s.visible = true; s.position.set(b.x, 8.6, b.z); const k = 0.036 * Math.min(1, 700 / this.h + 0.2) * (this.camera.aspect < 1 ? 0.8 : 1); s.scale.set(k * 5, k, 1);
   }
+  private clearLabels(): void { for (const s of this.labels.values()) { s.material.map?.dispose(); s.material.dispose(); s.removeFromParent(); } this.labels.clear(); }
 
-  resize(width: number, height: number): void {
-    const w = Math.max(1, width);
-    const h = Math.max(1, height);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
-  }
-
-  render(alpha: number, dtSec: number, cam: CameraSnapshot): void {
-    this.time += dtSec;
-
-    // Position perspective camera orbiting focus point (cam.x, 0, -cam.y)
-    const dist = cam.zoom * 1.18;
-    const horiz = Math.cos(cam.pitch) * dist;
-    const vert = Math.sin(cam.pitch) * dist;
-    const fx = cam.x + cam.shakeX;
-    const fz = -(cam.y + cam.shakeY);
-    this.camera.position.set(
-      fx + Math.sin(cam.yaw) * horiz,
-      vert,
-      fz + Math.cos(cam.yaw) * horiz
-    );
-    this.camera.lookAt(fx, 0, fz);
-
-    // Animate relays & citadel gear rings
-    for (const rv of this.relayVisuals) {
-      rv.ring.rotation.y = this.time * 1.1;
-      rv.ring.rotation.x = Math.sin(this.time * 0.8) * 0.45;
-    }
-    for (const bv of this.buildingVisuals.values()) {
-      if (bv.gearRing) bv.gearRing.rotation.z = this.time * 0.7;
-      if (bv.hpBarBg.visible) {
-        bv.hpBarBg.quaternion.copy(this.camera.quaternion);
-        bv.hpBarFill.quaternion.copy(this.camera.quaternion);
-      }
-    }
-
-    const state = this.currState;
-    if (state) {
-      this.updateUnitsInstanced(state, alpha);
-      this.updateShellsInstanced(state, alpha);
-      this.updateSteam(state, dtSec);
-    }
-    this.updateTracersAndBooms(dtSec);
-
-    this.renderer.render(this.scene, this.camera);
-  }
-
-  private updateUnitsInstanced(state: RenderState, alpha: number): void {
-    const counts: Record<UnitKind, number> = {
-      tinker: 0, rifleman: 0, furnace: 0, tank: 0, walker: 0, gyro: 0,
-    };
-    const extraCounts: Record<UnitKind, number> = {
-      tinker: 0, rifleman: 0, furnace: 0, tank: 0, walker: 0, gyro: 0,
-    };
-    let hpCount = 0;
-    let ringCount = 0;
-    const UNIT_SCALE = 1.5;
-
-    for (const u of state.units) {
-      const idx = counts[u.kind];
-      if (idx >= MAX_UNITS_PER_KIND) continue;
-      counts[u.kind] = idx + 1;
-
-      const prev = this.prevUnits.get(u.id);
-      const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-      const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
-      const dir = prev ? lerpAngle(prev.dir, u.dir, alpha) : u.dir;
-
-      const alt = u.kind === 'gyro' ? 3.4 + Math.sin(this.time * 5 + u.id) * 0.2 : 0;
-      const pair = this.unitMeshes[u.kind];
-      const pal = seatPalette(u.owner);
-
-      this.dummy.position.set(x, alt, -y);
-      this.dummy.rotation.set(0, dir, 0);
-      this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
-      this.dummy.updateMatrix();
-      pair.body.setMatrixAt(idx, this.dummy.matrix);
-      pair.team.setMatrixAt(idx, this.dummy.matrix);
-      this.tmpColor.setHex(pal.hexNum);
-      pair.team.setColorAt(idx, this.tmpColor);
-
-      // Crisp team-coloured ground outline ring under every unit
-      if (ringCount < 480) {
-        const ringScale = u.kind === 'tank' || u.kind === 'walker' ? 1.55 : u.kind === 'furnace' ? 1.3 : 1.05;
-        this.dummy.position.set(x, 0.08, -y);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(ringScale, 1, ringScale);
-        this.dummy.updateMatrix();
-        this.unitBaseRingMesh.setMatrixAt(ringCount, this.dummy.matrix);
-        this.unitBaseRingMesh.setColorAt(ringCount, this.tmpColor);
-        ringCount++;
-      }
-
-      if (u.kind === 'gyro' && pair.extra) {
-        const eIdx = extraCounts.gyro++;
-        this.dummy.position.set(x, alt, -y);
-        this.dummy.rotation.set(0, this.time * 18 + u.id, 0);
-        this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
-        this.dummy.updateMatrix();
-        pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
-      } else if (u.kind === 'furnace' && pair.extra) {
-        const eIdx = extraCounts.furnace++;
-        const pulse = (0.92 + 0.14 * Math.sin(this.time * 8 + u.id)) * UNIT_SCALE;
-        this.dummy.position.set(x + Math.cos(dir) * 0.42, 0.84, -(y + Math.sin(dir) * 0.42));
-        this.dummy.scale.set(pulse, pulse, pulse);
-        this.dummy.updateMatrix();
-        pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
-      } else if (u.kind === 'tinker' && u.carrying && pair.extra) {
-        const eIdx = extraCounts.tinker++;
-        this.dummy.position.set(x + Math.cos(dir) * 0.5, 1.05, -(y + Math.sin(dir) * 0.5));
-        this.dummy.scale.set(UNIT_SCALE, UNIT_SCALE, UNIT_SCALE);
-        this.dummy.updateMatrix();
-        pair.extra.setMatrixAt(eIdx, this.dummy.matrix);
-      }
-
-      if (u.hp < u.max_hp && hpCount < 480) {
-        const frac = Math.max(0.04, u.hp / u.max_hp);
-        const hy = u.kind === 'gyro' ? alt + 1.4 : 2.55;
-        this.dummy.position.set(x, hy, -y);
-        this.dummy.quaternion.copy(this.camera.quaternion);
-        this.dummy.scale.set(1.2, 1.2, 1);
-        this.dummy.updateMatrix();
-        this.hpBgMesh.setMatrixAt(hpCount, this.dummy.matrix);
-
-        this.dummy.scale.set(1.2 * frac, 1.2, 1);
-        this.dummy.updateMatrix();
-        this.hpFillMesh.setMatrixAt(hpCount, this.dummy.matrix);
-        this.tmpColor.setHex(frac > 0.35 ? pal.hexNum : 0xe6553b);
-        this.hpFillMesh.setColorAt(hpCount, this.tmpColor);
-        hpCount++;
-      }
-    }
-
-    for (const k of Object.keys(this.unitMeshes) as UnitKind[]) {
-      const pair = this.unitMeshes[k];
-      pair.body.count = counts[k];
-      pair.team.count = counts[k];
-      pair.body.instanceMatrix.needsUpdate = true;
-      pair.team.instanceMatrix.needsUpdate = true;
-      if (pair.team.instanceColor) pair.team.instanceColor.needsUpdate = true;
-      if (pair.extra) {
-        pair.extra.count = extraCounts[k];
-        pair.extra.instanceMatrix.needsUpdate = true;
-      }
-    }
-
-    this.unitBaseRingMesh.count = ringCount;
-    this.unitBaseRingMesh.instanceMatrix.needsUpdate = true;
-    if (this.unitBaseRingMesh.instanceColor) this.unitBaseRingMesh.instanceColor.needsUpdate = true;
-
-    this.hpBgMesh.count = hpCount;
-    this.hpFillMesh.count = hpCount;
-    this.hpBgMesh.instanceMatrix.needsUpdate = true;
-    this.hpFillMesh.instanceMatrix.needsUpdate = true;
-    if (this.hpFillMesh.instanceColor) this.hpFillMesh.instanceColor.needsUpdate = true;
-  }
-
-  private updateShellsInstanced(state: RenderState, alpha: number): void {
-    const fracTick = state.tick - 1 + alpha;
-    let count = 0;
-    for (const s of state.shells) {
-      if (count >= MAX_SHELLS) break;
-      const dur = Math.max(1, s.land_tick - s.start_tick);
-      const p = Math.max(0, Math.min(1, (fracTick - s.start_tick) / dur));
-      const x = s.from.x + (s.to.x - s.from.x) * p;
-      const y = s.from.y + (s.to.y - s.from.y) * p;
-      const arcH = 0.8 + Math.sin(p * Math.PI) * 5.2;
-
-      this.dummy.position.set(x, arcH, -y);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(1, 1, 1);
-      this.dummy.updateMatrix();
-      this.shellMesh.setMatrixAt(count, this.dummy.matrix);
-
-      const ringS = 1.4 - p * 0.55;
-      this.dummy.position.set(s.to.x, 0.12, -s.to.y);
-      this.dummy.scale.set(ringS, 1, ringS);
-      this.dummy.updateMatrix();
-      this.shellRingMesh.setMatrixAt(count, this.dummy.matrix);
-      count++;
-    }
-    this.shellMesh.count = count;
-    this.shellRingMesh.count = count;
-    this.shellMesh.instanceMatrix.needsUpdate = true;
-    this.shellRingMesh.instanceMatrix.needsUpdate = true;
-  }
-
-  private updateTracersAndBooms(dtSec: number): void {
-    // Tracers & flames
-    const aliveTracers: ActiveTracer[] = [];
-    let tIdx = 0;
-    for (const tr of this.tracers) {
-      tr.age += dtSec;
-      if (tr.age >= tr.ttl) continue;
-      aliveTracers.push(tr);
-      if (tIdx >= MAX_TRACERS) continue;
-
-      this.tmpVecA.set(tr.x1, tr.y, tr.z1);
-      this.tmpVecB.set(tr.x2, tr.y, tr.z2);
-      const len = this.tmpVecA.distanceTo(this.tmpVecB);
-      if (len < 0.05) continue;
-
-      const midX = (tr.x1 + tr.x2) * 0.5;
-      const midZ = (tr.z1 + tr.z2) * 0.5;
-      this.dummy.position.set(midX, tr.y, midZ);
-      this.tmpVecB.sub(this.tmpVecA).normalize();
-      this.dummy.quaternion.setFromUnitVectors(this.upVec, this.tmpVecB);
-      const fade = 1 - tr.age / tr.ttl;
-      this.dummy.scale.set(tr.thick * fade, len, tr.thick * fade);
-      this.dummy.updateMatrix();
-      this.tracerMesh.setMatrixAt(tIdx, this.dummy.matrix);
-      this.tracerMesh.setColorAt(tIdx, tr.color);
-      tIdx++;
-    }
-    this.tracers = aliveTracers;
-    this.tracerMesh.count = tIdx;
-    this.tracerMesh.instanceMatrix.needsUpdate = true;
-    if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
-
-    // Booms & knockout shockwaves
-    const aliveBooms: ActiveBoom[] = [];
-    let bIdx = 0;
-    for (const b of this.booms) {
-      b.age += dtSec;
-      if (b.age >= b.ttl) continue;
-      aliveBooms.push(b);
-      if (bIdx >= MAX_BOOMS) continue;
-
-      const t = b.age / b.ttl;
-      const r = b.size * (0.25 + Math.pow(t, 0.55) * 0.85);
-      const sy = b.knockout ? r * 0.35 : r * 0.7;
-      this.dummy.position.set(b.x, sy * 0.45, b.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(r, sy, r);
-      this.dummy.updateMatrix();
-      this.boomMesh.setMatrixAt(bIdx, this.dummy.matrix);
-      this.tmpColor.copy(b.color).multiplyScalar(1.2 - t * 0.65);
-      this.boomMesh.setColorAt(bIdx, this.tmpColor);
-      bIdx++;
-    }
-    this.booms = aliveBooms;
-    this.boomMesh.count = bIdx;
-    this.boomMesh.instanceMatrix.needsUpdate = true;
-    if (this.boomMesh.instanceColor) this.boomMesh.instanceColor.needsUpdate = true;
-  }
-
-  private updateSteam(state: RenderState, dtSec: number): void {
-    this.steamTimer += dtSec;
-    if (this.steamTimer > 0.22 && this.steamPuffs.length < 40) {
-      this.steamTimer = 0;
-      const emitters = state.buildings.filter(
-        (b) => b.built >= 1 && (b.kind === 'boiler' || b.kind === 'works' || b.kind === 'pump')
-      );
-      if (emitters.length > 0) {
-        const pick = emitters[Math.floor(Math.random() * emitters.length)];
-        this.steamPuffs.push({
-          x: pick.x + (Math.random() - 0.5) * 0.25,
-          y: pick.kind === 'works' ? 3.5 : 2.7,
-          z: -pick.y + (Math.random() - 0.5) * 0.25,
-          vx: (Math.random() - 0.5) * 0.12,
-          vy: 1.0 + Math.random() * 0.4,
-          vz: (Math.random() - 0.5) * 0.12,
-          age: 0,
-          ttl: 0.95,
-          isAether: pick.kind === 'pump',
-        });
-      }
-    }
-
-    const alive: SteamPuff[] = [];
-    let sIdx = 0;
-    for (const p of this.steamPuffs) {
-      p.age += dtSec;
-      if (p.age >= p.ttl) continue;
-      p.x += p.vx * dtSec;
-      p.y += p.vy * dtSec;
-      p.z += p.vz * dtSec;
-      alive.push(p);
-      if (sIdx >= MAX_STEAM_PUFFS) continue;
-      const t = p.age / p.ttl;
-      // Smooth rise and vanish (scale tapers cleanly to 0 so no stray floating blobs)
-      const sc = Math.sin(t * Math.PI) * 0.95;
-      this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.set(sc, sc * 0.75, sc);
-      this.dummy.updateMatrix();
-      this.steamMesh.setMatrixAt(sIdx, this.dummy.matrix);
-      this.tmpColor.setHex(p.isAether ? 0x62f7e6 : 0xe8dfd1);
-      this.steamMesh.setColorAt(sIdx, this.tmpColor);
-      sIdx++;
-    }
-    this.steamPuffs = alive;
-    this.steamMesh.count = sIdx;
-    this.steamMesh.instanceMatrix.needsUpdate = true;
-    if (this.steamMesh.instanceColor) this.steamMesh.instanceColor.needsUpdate = true;
-  }
+  /** numbers for tests and the bench page */
+  stats(): { calls: number; triangles: number; units: number; level: QualityLevel; scale: number; models: number } { return { calls: this.r.info.render.calls, triangles: this.r.info.render.triangles, units: this.units.size, level: this.gov.level, scale: this.gov.scale, models: Object.values(this.bank.models).filter((m) => m.real).length }; }
 
   dispose(): void {
-    this.renderer.dispose();
-    this.renderer.domElement.remove();
+    if (this.gone) return; this.gone = true;
+    this.clearLabels(); this.terrain?.dispose(); this.bank.dispose(); this.fx.dispose(); this.post.dispose(); this.env?.dispose(); this.noise.dispose(); this.vents.geometry.dispose(); (this.vents.material as THREE.Material).dispose(); this.vents.dispose(); this.sun.shadow.map?.dispose();
+    this.scene.clear(); this.r.dispose(); this.r.forceContextLoss(); this.r.domElement.remove();
   }
+}
+const UP = new THREE.Vector3(0, 1, 0), NEUTRAL = [0.42, 0.36, 0.26], DEAD = [0.05, 0.045, 0.04];
+const FLAGS: Array<[number, number, number]> = [[-2.75, 1.7, 1.15], [2.75, 1.7, 1.15], [-2.4, -2.3, 1], [2.4, -2.3, 1]];
+
+function nameplate(text: string, color: string): THREE.Sprite {
+  const c = document.createElement('canvas'); c.width = 400; c.height = 80; const g = c.getContext('2d')!; g.font = '600 40px Georgia, "Times New Roman", serif';
+  const t = text.length > 16 ? `${text.slice(0, 15)}…` : text, w = Math.min(388, g.measureText(t).width + 62), x = (400 - w) / 2;
+  g.fillStyle = 'rgba(14,11,8,.82)'; g.beginPath(); g.roundRect(x, 10, w, 60, 10); g.fill(); g.strokeStyle = 'rgba(212,162,76,.55)'; g.lineWidth = 2.5; g.stroke(); g.fillStyle = color; g.beginPath(); g.roundRect(x + 10, 20, 12, 40, 4); g.fill(); g.fillStyle = '#fff3dc'; g.textBaseline = 'middle'; g.fillText(t, x + 36, 42);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false, fog: false })); s.renderOrder = 21; return s;
 }
 
 export function isWebGLAvailable(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return Boolean(c.getContext('webgl2') || c.getContext('webgl'));
-  } catch {
-    return false;
-  }
+  try { const c = document.createElement('canvas'), g = c.getContext('webgl2'); g?.getExtension('WEBGL_lose_context')?.loseContext(); return Boolean(g); } catch { return false; }
 }

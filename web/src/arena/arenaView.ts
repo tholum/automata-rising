@@ -22,6 +22,8 @@ import { ArenaSound } from '../audio';
 import { CameraController } from './camera';
 import { ArenaMinimap } from './minimap';
 import { Renderer2D, type ArenaRenderer } from './renderer2d';
+import { savedQuality, saveQuality, type QualitySetting } from './quality';
+import './arena.css';
 
 export type ArenaSource =
   | { kind: 'demo'; config?: Partial<MatchConfig>; names?: string[] }
@@ -64,6 +66,8 @@ export class ArenaView {
 
   private viewport!: HTMLElement;
   private renderer: ArenaRenderer | null = null;
+  private demoOpened = false;
+  private renderer3d: import('./renderer3d').Renderer3D | null = null;
   private want3D = true;
   private camera = new CameraController();
   private audio = new ArenaSound();
@@ -113,9 +117,13 @@ export class ArenaView {
   private speedBtnEl!: HTMLButtonElement;
   private audioBtnEl!: HTMLButtonElement;
   private renderModeBtnEl!: HTMLButtonElement;
+  private qualityEl!: HTMLSelectElement;
   private camModeEl!: HTMLElement;
   private resultBannerEl!: HTMLElement;
   private demoControlsEl?: HTMLElement;
+
+  private boardFor: ReplayHeader | null = null;
+  private boardRows: Array<{ name: string; row: HTMLElement; meta: HTMLElement; pts: HTMLElement; gauge: HTMLElement; fill: HTMLElement; place: number }> = [];
 
   // Pointer & touch gesture state
   private pointers = new Map<number, { x: number; y: number }>();
@@ -136,6 +144,7 @@ export class ArenaView {
     this.buildDom();
     this.bindInput();
     void this.start(opts.initialTick, opts.initialSeat);
+    if (import.meta.env.DEV) (window as unknown as { __arena: ArenaView }).__arena = this;
   }
 
   private buildDom(): void {
@@ -173,6 +182,20 @@ export class ArenaView {
       },
       '3D'
     );
+
+    const chosen = String(savedQuality());
+    this.qualityEl = el(
+      'select',
+      { class: 'select select-sm', 'aria-label': 'Picture quality', title: 'Picture quality' },
+      ...[['auto', 'Auto quality'], ['0', 'Low'], ['1', 'Medium'], ['2', 'High']].map(([value, text]) => el('option', { value, selected: value === chosen }, text))
+    ) as HTMLSelectElement;
+    this.qualityEl.addEventListener('change', () => {
+      const v = this.qualityEl.value;
+      const q = (v === 'auto' ? 'auto' : Number(v)) as QualitySetting;
+      saveQuality(q);
+      this.renderer3d?.setQuality(q);
+      this.qualityEl.blur();
+    });
 
     const topLeft = el(
       'div',
@@ -212,7 +235,7 @@ export class ArenaView {
           {
             type: 'button',
             class: 'btn btn-sm btn-ghost',
-            title: 'Auto Director (A)',
+            title: 'Auto Director (F)',
             onClick: () => this.camera.setMode('auto', null),
           },
           'Auto'
@@ -231,6 +254,7 @@ export class ArenaView {
           'Reset'
         ),
         this.renderModeBtnEl,
+        this.qualityEl,
         this.audioBtnEl
       );
     }
@@ -249,7 +273,7 @@ export class ArenaView {
       const plySel = el(
         'select',
         { class: 'select select-sm', 'aria-label': 'Demo player count' },
-        ...[2, 3, 4, 6, 8].map((n) => el('option', { value: String(n), selected: n === 6 }, `${n} bots`))
+        ...[2, 3, 4, 5, 6, 7, 8].map((n) => el('option', { value: String(n), selected: n === 6 }, `${n} bots`))
       ) as HTMLSelectElement;
       const launchDemo = () => {
         const map = mapSel.value as MapKind;
@@ -397,7 +421,7 @@ export class ArenaView {
   private async initRenderer(prefer3D: boolean): Promise<void> {
     if (this.renderer) {
       this.renderer.dispose();
-      this.renderer = null;
+      this.renderer = this.renderer3d = null;
     }
 
     if (prefer3D) {
@@ -405,7 +429,7 @@ export class ArenaView {
         const mod = await import('./renderer3d');
         if (this.disposed) return;
         if (mod.isWebGLAvailable()) {
-          this.renderer = new mod.Renderer3D(this.viewport);
+          this.renderer = this.renderer3d = new mod.Renderer3D(this.viewport);
           this.want3D = true;
           this.renderModeBtnEl.textContent = '3D';
         }
@@ -480,6 +504,19 @@ export class ArenaView {
 
   private async startDemo(cfg?: Partial<MatchConfig>, names?: string[], startTick?: number): Promise<void> {
     this.isLive = false;
+    const url = new URLSearchParams(window.location.search);
+    if (!this.embedded && !this.demoOpened) {
+      // /arena?map=causeway&players=8&seed=12 opens that demo; the menu shows it too
+      const map = url.get('map'), players = Number(url.get('players')), seed = Number(url.get('seed'));
+      cfg = { ...cfg };
+      if (map === 'foundry' || map === 'gearworks' || map === 'causeway') cfg.map = map;
+      if (Number.isInteger(players) && players >= 2 && players <= 8) cfg.players = players;
+      if (Number.isInteger(seed) && seed > 0) cfg.seed = seed;
+      const [mapSel, plySel] = this.demoControlsEl?.querySelectorAll('select') ?? [];
+      if (mapSel) mapSel.value = cfg.map ?? 'foundry';
+      if (plySel) plySel.value = String(cfg.players ?? 6);
+    }
+    this.demoOpened = true;
     const players = cfg?.players ?? 6;
     const map: MapKind = cfg?.map ?? 'foundry';
     const seed = cfg?.seed ?? 4207;
@@ -898,19 +935,15 @@ export class ArenaView {
     this.seekReadoutEl.textContent = formatTickClock(st.tick);
 
     // Relay strip
-    clear(this.relayStripEl);
+    while (this.relayStripEl.childElementCount > st.relays.length) this.relayStripEl.lastElementChild!.remove();
+    while (this.relayStripEl.childElementCount < st.relays.length) {
+      this.relayStripEl.appendChild(el('span', { class: this.relayStripEl.childElementCount === 0 ? 'relay-dot relay-dot-centre' : 'relay-dot' }));
+    }
     st.relays.forEach((r, idx) => {
-      const dot = el('span', {
-        class: idx === 0 ? 'relay-dot relay-dot-centre' : 'relay-dot',
-        title:
-          idx === 0
-            ? `Centre Relay (2 pts/s): ${r.owner !== null ? (this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`) : 'Neutral'}`
-            : `Relay #${idx} (1 pt/s): ${r.owner !== null ? (this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`) : 'Neutral'}`,
-        style: {
-          backgroundColor: r.owner !== null ? seatPalette(r.owner).hex : 'rgba(212,162,76,0.28)',
-        },
-      });
-      this.relayStripEl.appendChild(dot);
+      const dot = this.relayStripEl.children[idx] as HTMLElement;
+      const who = r.owner !== null ? (this.header?.names[r.owner] ?? `Seat ${r.owner + 1}`) : 'Neutral';
+      dot.title = idx === 0 ? `Centre Relay (2 pts/s): ${who}` : `Relay #${idx} (1 pt/s): ${who}`;
+      dot.style.backgroundColor = r.owner !== null ? seatPalette(r.owner).hex : 'rgba(212,162,76,0.28)';
     });
 
     this.renderScoreboard();
@@ -919,61 +952,60 @@ export class ArenaView {
   private renderScoreboard(): void {
     const st = this.currState;
     if (!st || !this.header) return;
+
+    const order = st.players
+      .map((p, seat) => ({ p, seat }))
+      .sort((a, b) => Number(b.p.alive) - Number(a.p.alive) || b.p.points - a.p.points || b.p.army_value - a.p.army_value || a.seat - b.seat);
+
+    if (this.boardFor !== this.header || this.boardRows.length !== order.length) this.buildBoard(order.length);
+    order.forEach(({ p, seat }, place) => {
+      const r = this.boardRows[seat];
+      if (!r) return;
+      const load = this.latestLoad[seat] ?? 0;
+      const pct = Math.min(100, Math.round(load * 100));
+      if (r.place !== place) { r.place = place; r.row.style.order = String(place); }
+      const text = p.alive ? `Army ${p.army_value}` : 'Knocked out';
+      if (r.meta.textContent !== text) r.meta.textContent = text;
+      if (r.pts.textContent !== String(p.points)) r.pts.textContent = String(p.points);
+      r.row.classList.toggle('sb-dead', !p.alive);
+      r.row.classList.toggle('sb-following', this.camera.mode === 'follow' && this.camera.followSeat === seat);
+      r.fill.style.width = `${pct}%`;
+      r.fill.className = `sb-gauge-fill ${load > 1 ? 'gauge-over' : load > 0.72 ? 'gauge-high' : 'gauge-ok'}`;
+      r.gauge.title = `Script thinking fuel: ${pct}%`;
+      r.row.title = `Click to follow ${r.name} · Brass ${p.brass} · Aether ${p.aether} · Steam ${p.steam_used}/${p.steam_cap}`;
+    });
+  }
+
+  /** Rows are made once per match and then only updated, so a click never lands on a row that was just replaced. */
+  private buildBoard(players: number): void {
     clear(this.scoreboardEl);
-
-    const rows = st.players
-      .map((p, seat) => ({ p, seat, name: this.header!.names[seat] ?? `Bot ${seat + 1}` }))
-      .sort((a, b) => {
-        if (a.p.alive !== b.p.alive) return a.p.alive ? -1 : 1;
-        if (b.p.points !== a.p.points) return b.p.points - a.p.points;
-        return b.p.army_value - a.p.army_value;
-      });
-
-    for (const r of rows) {
-      const pal = seatPalette(r.seat);
-      const following = this.camera.mode === 'follow' && this.camera.followSeat === r.seat;
-      const load = this.latestLoad[r.seat] ?? 0;
-      const loadPct = Math.min(100, Math.round(load * 100));
-      const loadClass = load > 1 ? 'gauge-over' : load > 0.72 ? 'gauge-high' : 'gauge-ok';
-
-      const card = el(
+    this.boardFor = this.header;
+    this.boardRows = [];
+    this.scoreboardEl.classList.toggle('sb-compact', players >= 5);
+    for (let seat = 0; seat < players; seat++) {
+      const name = this.header?.names[seat] ?? `Bot ${seat + 1}`;
+      const meta = el('span', { class: 'sb-meta mono' });
+      const pts = el('span', { class: 'sb-pts mono' }, '0');
+      const fill = el('span', { class: 'sb-gauge-fill gauge-ok' });
+      const gauge = el('span', { class: 'sb-gauge' }, fill);
+      const row = el(
         'button',
         {
           type: 'button',
-          class: `sb-row${r.p.alive ? '' : ' sb-dead'}${following ? ' sb-following' : ''}`,
-          title: `Click to follow ${r.name} · Brass ${r.p.brass} · Aether ${r.p.aether} · Steam ${r.p.steam_used}/${r.p.steam_cap}`,
+          class: 'sb-row',
+          'aria-label': `Follow ${name}`,
           onClick: () => {
-            if (following) {
-              this.camera.setMode('auto', null);
-            } else {
-              this.camera.setMode('follow', r.seat);
-            }
+            if (this.camera.mode === 'follow' && this.camera.followSeat === seat) this.camera.setMode('auto', null);
+            else this.camera.setMode('follow', seat);
           },
         },
-        el('span', { class: 'sb-stripe', style: { backgroundColor: pal.hex } }),
-        createEmblemSvg(r.seat, 14),
-        el(
-          'span',
-          { class: 'sb-main' },
-          el('span', { class: 'sb-name' }, r.name),
-          el(
-            'span',
-            { class: 'sb-meta mono' },
-            r.p.alive ? `Army ${r.p.army_value}` : 'KNOCKED OUT'
-          )
-        ),
-        el(
-          'span',
-          { class: 'sb-right' },
-          el('span', { class: 'sb-pts mono' }, `${r.p.points}`),
-          el(
-            'span',
-            { class: 'sb-gauge', title: `Script thinking fuel: ${loadPct}%` },
-            el('span', { class: `sb-gauge-fill ${loadClass}`, style: { width: `${loadPct}%` } })
-          )
-        )
+        el('span', { class: 'sb-stripe', style: { backgroundColor: seatPalette(seat).hex } }),
+        createEmblemSvg(seat, 14),
+        el('span', { class: 'sb-main' }, el('span', { class: 'sb-name' }, name), meta),
+        el('span', { class: 'sb-right' }, pts, gauge)
       );
-      this.scoreboardEl.appendChild(card);
+      this.boardRows.push({ name, row, meta, pts, gauge, fill, place: -1 });
+      this.scoreboardEl.appendChild(row);
     }
   }
 
@@ -1005,6 +1037,7 @@ export class ArenaView {
   private loop(now: number): void {
     if (this.disposed) return;
     const dtSec = Math.min(0.1, Math.max(0.001, (now - this.lastRaf) / 1000));
+    const prevRaf = this.lastRaf;
     this.lastRaf = now;
 
     const slowMult = now < this.slowMoUntil ? 0.35 : 1;
@@ -1023,7 +1056,10 @@ export class ArenaView {
 
     const alpha = this.playing ? Math.max(0, Math.min(1, this.tickAccum)) : 1;
     const camSnap = this.camera.update(dtSec);
-    this.renderer?.render(alpha, dtSec, camSnap);
+    // the picture runs at the speed of the match: slow in slow motion, still when paused
+    const visual = this.playing ? dtSec * slowMult * Math.min(2, Math.max(0.5, effSpeed)) : 0;
+    this.renderer?.render(alpha, visual, camSnap);
+    this.renderer3d?.measure(now - prevRaf);
     this.minimap?.draw(this.currState, camSnap);
 
     this.rafId = requestAnimationFrame((t) => this.loop(t));

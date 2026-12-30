@@ -13,6 +13,8 @@ export interface CameraSnapshot {
   shakeY: number;
 }
 
+interface Spot { x: number; y: number; w: number; t: number }
+
 export class CameraController {
   mode: CameraMode = 'auto';
   followSeat: number | null = null;
@@ -30,6 +32,12 @@ export class CameraController {
 
   private worldRadius = 52;
   private shakeMag = 0;
+  private heat: Spot[] = [];
+  private lastTick = 0;
+  private tour = 0;
+  private fighting = false;
+  private ease = 5.5;
+  private seen = false;
   private directorHoldUntil = 0;
   private keys = new Set<string>();
 
@@ -44,7 +52,21 @@ export class CameraController {
     this.y = 0;
     this.targetX = 0;
     this.targetY = 0;
+    this.heat = [];
+    this.fighting = false;
+    this.tour = 0;
+    // one wide look at the map before the director goes to work
+    this.directorHoldUntil = performance.now() + (this.seen ? 0 : 900);
+    this.seen = true;
   }
+
+  /** put the camera somewhere at once (seeking, screenshots) */
+  jump(x: number, y: number, zoom: number, yaw?: number): void {
+    this.x = this.targetX = x; this.y = this.targetY = y; this.zoom = this.targetZoom = zoom;
+    if (yaw !== undefined) this.yaw = this.targetYaw = yaw;
+  }
+  /** skip the glide to where the camera wants to be */
+  settle(): void { this.jump(this.targetX, this.targetY, this.targetZoom, this.targetYaw); }
 
   setMode(mode: CameraMode, seat: number | null = null): void {
     this.mode = mode;
@@ -75,8 +97,9 @@ export class CameraController {
     if (this.mode === 'auto') {
       this.targetX = this.clampCoord(wx);
       this.targetY = this.clampCoord(wy);
-      this.targetZoom = this.clampZoom(32);
-      this.directorHoldUntil = performance.now() + 3400;
+      this.targetZoom = this.clampZoom(27);
+      this.fighting = true;
+      this.directorHoldUntil = performance.now() + 5200;
     }
   }
 
@@ -137,97 +160,91 @@ export class CameraController {
   }
 
   private updateFollowTarget(state: RenderState, seat: number): void {
-    const combat = state.units.filter((u) => u.owner === seat && u.kind !== 'tinker');
-    if (combat.length > 0) {
-      let sx = 0;
-      let sy = 0;
-      for (const u of combat) {
-        sx += u.x;
-        sy += u.y;
-      }
-      this.targetX = this.clampCoord(sx / combat.length);
-      this.targetY = this.clampCoord(sy / combat.length);
-      this.targetZoom = this.clampZoom(Math.max(36, Math.min(58, 34 + combat.length * 0.6)));
+    const army = state.units.filter((u) => u.owner === seat && u.kind !== 'tinker');
+    if (army.length > 0) {
+      // the biggest group, not the average of two groups with nothing between them
+      const c = this.densest(army.map((u) => ({ x: u.x, y: u.y, w: 1, t: 0 })), 11)!;
+      this.targetX = this.clampCoord(c.x);
+      this.targetY = this.clampCoord(c.y);
+      this.targetZoom = this.clampZoom(Math.min(44, 25 + Math.sqrt(c.score) * 2.2));
       return;
     }
     const cit = state.buildings.find((b) => b.owner === seat && b.kind === 'citadel');
     if (cit) {
       this.targetX = cit.x;
       this.targetY = cit.y;
-      this.targetZoom = this.clampZoom(44);
+      this.targetZoom = this.clampZoom(33);
     }
   }
 
+  private densest(spots: Spot[], radius: number): { x: number; y: number; score: number; spread: number } | null {
+    let best: { x: number; y: number; score: number; spread: number } | null = null;
+    const step = Math.max(1, Math.floor(spots.length / 60));
+    for (let i = 0; i < spots.length; i += step) {
+      const a = spots[i];
+      let score = 0, x = 0, y = 0, d2 = 0;
+      for (const b of spots) {
+        const d = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+        if (d < radius * radius) { score += b.w; x += b.x * b.w; y += b.y * b.w; d2 += d * b.w; }
+      }
+      if (!best || score > best.score) best = { x: x / score, y: y / score, score, spread: Math.sqrt(d2 / score) };
+    }
+    return best;
+  }
+
+  /** The director: goes where the fighting is, stays a few seconds, and only leaves for something clearly better. */
   private updateAutoDirector(state: RenderState): void {
     const now = performance.now();
+    if (state.tick < this.lastTick || state.tick > this.lastTick + 30) this.heat = [];
+    this.lastTick = state.tick;
+    for (const h of this.heat) h.w *= 0.94;
+    this.heat = this.heat.filter((h) => h.w > 0.25);
+    const add = (x: number, y: number, w: number): void => { this.heat.push({ x, y, w, t: state.tick }); };
+    for (const fx of state.fx) {
+      if (fx.type === 'boom') add(fx.at.x, fx.at.y, 3 + fx.size);
+      else if (fx.type === 'flame') add((fx.to.x + fx.from.x) / 2, (fx.to.y + fx.from.y) / 2, 1.2);
+      else if (fx.type === 'shot' && fx.kind !== 'tinker') add((fx.to.x + fx.from.x) / 2, (fx.to.y + fx.from.y) / 2, 1);
+      else if (fx.type === 'death') add(fx.at.x, fx.at.y, 5);
+    }
+    if (this.heat.length > 400) this.heat.splice(0, this.heat.length - 400);
     if (now < this.directorHoldUntil) return;
 
-    // Score spatial hotspots from combat FX, shells, and contested relays.
-    interface Hotspot { x: number; y: number; weight: number }
-    const spots: Hotspot[] = [];
-
-    for (const fx of state.fx) {
-      if (fx.type === 'knockout') {
-        spots.push({ x: fx.at.x, y: fx.at.y, weight: 40 });
-      } else if (fx.type === 'boom') {
-        spots.push({ x: fx.at.x, y: fx.at.y, weight: 6 + fx.size });
-      } else if (fx.type === 'flame') {
-        spots.push({ x: fx.to.x, y: fx.to.y, weight: 5 });
-      } else if (fx.type === 'shot') {
-        spots.push({ x: fx.to.x, y: fx.to.y, weight: 3.5 });
-      } else if (fx.type === 'death') {
-        spots.push({ x: fx.at.x, y: fx.at.y, weight: 4.5 });
+    const best = this.densest(this.heat, 11);
+    if (best && best.score >= 7) {
+      const near = Math.hypot(best.x - this.targetX, best.y - this.targetY) < 13;
+      if (!near && this.fighting) {
+        const here = this.densest(this.heat.filter((h) => Math.hypot(h.x - this.targetX, h.y - this.targetY) < 14), 14);
+        if (here && here.score > 5 && best.score < here.score * 1.5) { this.directorHoldUntil = now + 700; return; }
       }
-    }
-
-    for (const s of state.shells) {
-      spots.push({ x: s.to.x, y: s.to.y, weight: 3 });
-    }
-
-    for (const r of state.relays) {
-      if (r.capturing !== null) {
-        spots.push({ x: r.x, y: r.y, weight: 4 });
-      }
-    }
-
-    if (spots.length === 0) {
-      // Gentle overview orbit when calm
-      this.targetX = 0;
-      this.targetY = 0;
-      this.targetZoom = this.clampZoom(this.worldRadius * 1.08);
+      this.fighting = true;
+      this.targetX = this.clampCoord(best.x);
+      this.targetY = this.clampCoord(best.y);
+      this.targetZoom = this.clampZoom(Math.max(21, Math.min(33, 17 + best.spread * 2.1)));
+      this.directorHoldUntil = now + (near ? 500 : 3600);
       return;
     }
+    if (best && best.score > 2.5 && this.fighting) return;
 
-    // Find densest cluster within radius 16
-    let bestScore = -1;
-    let bestX = 0;
-    let bestY = 0;
-    for (let i = 0; i < spots.length; i++) {
-      const a = spots[i];
-      let score = 0;
-      let wx = 0;
-      let wy = 0;
-      for (let j = 0; j < spots.length; j++) {
-        const b = spots[j];
-        if (Math.hypot(b.x - a.x, b.y - a.y) < 16) {
-          score += b.weight;
-          wx += b.x * b.weight;
-          wy += b.y * b.weight;
-        }
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestX = wx / score;
-        bestY = wy / score;
-      }
+    // nobody is fighting: visit what is worth seeing, one place after another
+    this.fighting = false;
+    const spots: Array<{ x: number; y: number; zoom: number }> = [];
+    const army = state.units.filter((u) => u.kind !== 'tinker');
+    const group = army.length > 5 ? this.densest(army.map((u) => ({ x: u.x, y: u.y, w: 1, t: 0 })), 9) : null;
+    if (group) spots.push({ x: group.x, y: group.y, zoom: 27 });
+    for (const r of state.relays) if (r.capturing !== null) { spots.push({ x: r.x, y: r.y, zoom: 27 }); break; }
+    const homes = state.buildings.filter((b) => b.kind === 'citadel');
+    if (homes.length) {
+      const h = homes[this.tour % homes.length];
+      const near = state.buildings.filter((b) => b.owner === h.owner && Math.hypot(b.x - h.x, b.y - h.y) < 16);
+      const m = Math.max(1, near.length);
+      spots.push({ x: (h.x + near.reduce((s, b) => s + b.x, 0) / m) / 2, y: (h.y + near.reduce((s, b) => s + b.y, 0) / m) / 2, zoom: 31 });
     }
-
-    if (bestScore >= 5) {
-      this.targetX = this.clampCoord(bestX);
-      this.targetY = this.clampCoord(bestY);
-      this.targetZoom = this.clampZoom(Math.max(28, Math.min(46, 44 - Math.min(14, bestScore * 0.35))));
-      this.directorHoldUntil = now + 1500;
-    }
+    spots.push({ x: 0, y: 0, zoom: 36 });
+    const s = spots[this.tour++ % spots.length];
+    this.targetX = this.clampCoord(s.x);
+    this.targetY = this.clampCoord(s.y);
+    this.targetZoom = this.clampZoom(s.zoom);
+    this.directorHoldUntil = now + 5500;
   }
 
   update(dtSec: number): CameraSnapshot {
@@ -256,14 +273,19 @@ export class CameraController {
 
     // Subtle slow orbit in auto mode when reduced motion is off
     if (this.mode === 'auto' && !prefersReducedMotion()) {
-      this.targetYaw += 0.025 * dt;
+      this.targetYaw += 0.03 * dt;
     }
 
-    const smooth = 1 - Math.exp(-5.5 * dt);
+    // people steer quickly, the director glides
+    this.ease += ((this.mode === 'free' ? 7 : this.mode === 'follow' ? 2.4 : 1.7) - this.ease) * Math.min(1, dt * 3);
+    const smooth = 1 - Math.exp(-this.ease * dt);
     this.x += (this.targetX - this.x) * smooth;
     this.y += (this.targetY - this.y) * smooth;
     this.zoom += (this.targetZoom - this.zoom) * smooth;
     this.yaw += (this.targetYaw - this.yaw) * smooth;
+
+    // low and close in a fight, steeper from far away
+    this.pitch = 0.74 + 0.30 * Math.max(0, Math.min(1, (this.zoom - 22) / 60));
 
     let shakeX = 0;
     let shakeY = 0;
@@ -292,6 +314,6 @@ export class CameraController {
   }
 
   private clampZoom(z: number): number {
-    return Math.max(20, Math.min(this.worldRadius * 2.15, z));
+    return Math.max(12, Math.min(this.worldRadius * 2.15, z));
   }
 }
