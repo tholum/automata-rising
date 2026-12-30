@@ -31,10 +31,12 @@ class Particles {
     g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]);
     g.setAttribute('iP', (this.pos = A())); g.setAttribute('iC', (this.col = A())); g.setAttribute('iM', (this.mis = A())); g.setAttribute('iD', (this.dir = A())); g.instanceCount = 0;
     const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: add ? THREE.AdditiveBlending : THREE.NormalBlending, uniforms: { tx: { value: tex } },
-      vertexShader: /* glsl */ `attribute vec4 iP,iC,iM,iD; varying vec2 vU; varying vec4 vC; void main(){ vec4 v = viewMatrix*vec4(iP.xyz,1.); vec2 p = position.xy;
+      vertexShader: /* glsl */ `attribute vec4 iP,iC,iM,iD; varying vec2 vU; varying vec4 vC; varying float vF; void main(){ vec4 v = viewMatrix*vec4(iP.xyz,1.); vec2 p = position.xy, o = v.xy;
  if (iD.w > 0.) { vec3 d = (viewMatrix*vec4(iD.xyz,0.)).xyz; vec2 q = normalize(d.xy+vec2(1e-5)); float L = iD.w*max(.15,length(d.xy)); v.xy += q*p.x*L + vec2(-q.y,q.x)*p.y*iP.w; v.z += d.z*p.x*iD.w; } else { float c = cos(iM.y), s = sin(iM.y); v.xy += vec2(c*p.x-s*p.y, s*p.x+c*p.y)*iP.w; }
+ // large sprites fade out towards the ground instead of being cut off by it
+ float y = iP.y + dot(viewMatrix[1].xy, v.xy-o), big = smoothstep(1.5,4.,iP.w); vF = iP.y < -.5 || iD.w > 0. || big <= 0. ? 1. : mix(1., y/min(iP.w*.4,5.), big);
  v.xyz *= 1.-min(.35/max(1.,-v.z),.2); vU = (vec2(mod(iM.x,4.),floor(iM.x/4.)) + p*.485+.5)/vec2(4.,2.); vC = iC; gl_Position = projectionMatrix*v; }`,
-      fragmentShader: 'uniform sampler2D tx; varying vec2 vU; varying vec4 vC; void main(){ vec4 t = texture2D(tx,vU); float a = t.a*vC.a; if (a < .004) discard; gl_FragColor = vec4(vC.rgb*t.rgb, a); }' });
+      fragmentShader: 'uniform sampler2D tx; varying vec2 vU; varying vec4 vC; varying float vF; void main(){ vec4 t = texture2D(tx,vU); float a = t.a*vC.a*smoothstep(0.,1.,vF); if (a < .004) discard; gl_FragColor = vec4(vC.rgb*t.rgb, a); }' });
     this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.renderOrder = add ? 11 : 10; scene.add(this.mesh);
   }
   get count(): number { return this.a.length; }
