@@ -86,8 +86,10 @@ impl Pace {
         }
         self.done += ticks.0;
         self.asked += ticks.1;
-        if let Some((now, span)) = self.usage((at - 6.).max(self.changed)) {
-            if span >= 4. && now > PANIC && self.speed > 1. {
+        if let Some((now, span)) = self.usage((at - 20.).max(self.changed)) {
+            // A test match or an upload fills the machine for some seconds, at the
+            // lowest priority. Only a load that outlasts a normal cut is trouble.
+            if span >= 18. && now > PANIC && self.speed > 1. {
                 self.set(at, 1.);
                 return;
             }
@@ -102,17 +104,19 @@ impl Pace {
                 .min(1.)
                 .min(if kept < 0.8 { kept } else { 1. });
             self.set(at, self.speed * cut.max(0.5));
-            self.good = self.speed;
+            // Forget slowly: the load may pass.
+            self.good = (self.good * 0.9).max(self.speed);
+        } else if span >= 10. && cpu < target - BAND && self.speed < self.good / 2. {
+            self.set(at, self.good / 2.);
         } else if span >= 25. {
             if cpu < target - BAND {
-                let speed = if self.speed < self.good / 2. {
-                    (self.speed * 2.).min(self.good / 2.)
-                } else {
-                    self.speed * (target / cpu.max(0.01)).min(1.1)
-                };
-                self.set(at, speed);
+                // Half of the way there, so that it doesn't overshoot.
+                let room = (target / cpu.max(0.01) - 1.) / 2.;
+                self.set(at, self.speed * (1. + room.min(0.3)));
+                self.good = self.good.max(self.speed);
+            } else {
+                self.good = self.speed;
             }
-            self.good = self.good.max(self.speed);
         }
     }
 }
@@ -194,15 +198,27 @@ mod tests {
         m.run(900);
         let before = m.pace.speed;
         m.base = 0.6;
-        let hit = m.run(12);
-        assert_eq!(*hit.last().unwrap(), 1.);
-        m.run(120);
-        assert!(m.pace.speed <= 2.);
+        m.cost = 0.4;
+        let hit = m.run(60);
+        assert!(hit.contains(&1.));
         m.base = 0.05;
-        m.run(200);
-        assert!(m.pace.speed >= before / 2. * 0.99, "{}", m.pace.speed);
+        m.cost = 0.06;
+        m.run(60);
+        assert!(m.pace.speed >= before / 3., "{}", m.pace.speed);
         m.run(600);
         assert!((m.pace.speed / before - 1.).abs() < 0.2);
+    }
+    #[test]
+    fn a_short_spike_costs_little() {
+        let mut m = Machine::new(0.06);
+        m.run(900);
+        let before = m.pace.speed;
+        m.base = 0.65;
+        let dip = m.run(12);
+        m.base = 0.05;
+        assert!(dip.iter().chain(&m.run(20)).all(|s| *s >= before * 0.45));
+        m.run(150);
+        assert!(m.pace.speed > before * 0.85, "{} {before}", m.pace.speed);
     }
     #[test]
     fn heavier_bots_slow_it_down() {
