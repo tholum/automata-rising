@@ -1,42 +1,106 @@
 use super::*;
-// Weng-Lin Plackett-Luce update, one single-player team per seat,
-// strict placings. Use the pre-match posterior for every calculation.
-pub(super) fn update(db: &Connection, seats: &[Seat], result: &MatchResult) -> Result<()> {
-    let mut teams = Vec::new();
-    for &idx in &result.placing {
-        let s = &seats[idx as usize];
-        let (mu, sigma): (f64, f64) = db
-            .query_row("select mu,sigma from accounts where id=?", [s.owner], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?
-            .unwrap_or((25., 25. / 3.));
-        let var = sigma * sigma + (25f64 / 300.).powi(2);
-        teams.push((s, mu, var));
-    }
-    let c = teams
+pub(crate) const START: f64 = 1200.;
+/// Elo for 2 to 8 players. Every pair of accounts counts as one duel, decided
+/// by who placed higher, and a match moves a rating by at most K in total.
+/// House seats (owner 0) are left out: beating them must not earn rating.
+/// `placed` lists (rating, matches played before) from first to last place.
+fn changes(placed: &[(f64, i64)]) -> Vec<f64> {
+    let duels = placed.len().saturating_sub(1).max(1) as f64;
+    placed
         .iter()
-        .map(|t| t.2 + (25f64 / 6.).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    for (i, &(seat, mu, var)) in teams.iter().enumerate() {
-        if seat.owner == 0 {
-            continue;
-        }
-        let mut omega = 0.;
-        let mut delta = 0.;
-        for q in 0..=i {
-            let p = 1.
-                / teams[q..]
-                    .iter()
-                    .map(|t| ((t.1 - mu) / c).exp())
-                    .sum::<f64>();
-            omega += if i == q { 1. - p } else { -p };
-            delta += p * (1. - p);
-        }
-        let mean = mu + var / c * omega;
-        let sigma = (var * (1. - var.sqrt() / c * var / (c * c) * delta).max(1e-4)).sqrt();
-        db.execute("update accounts set mu=?,sigma=?,wins=wins+?,played=played+1,class=?,last_game=? where id=?",params![mean,sigma,i==0,seat.class,now(),seat.owner])?;
+        .enumerate()
+        .map(|(i, &(own, played))| {
+            let k = if played < 30 { 40. } else { 20. };
+            let sum: f64 = placed
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(j, &(other, _))| {
+                    let expected = 1. / (1. + 10f64.powf((other - own) / 400.));
+                    f64::from(u8::from(i < j)) - expected
+                })
+                .sum();
+            k * sum / duels
+        })
+        .collect()
+}
+fn accounts<'a>(seats: &'a [Seat], result: &MatchResult) -> Vec<&'a Seat> {
+    result
+        .placing
+        .iter()
+        .filter_map(|&i| seats.get(i as usize))
+        .filter(|s| s.owner != 0)
+        .collect()
+}
+pub(super) fn update(db: &Connection, seats: &[Seat], result: &MatchResult) -> Result<()> {
+    let won = seats.get(result.winner as usize).map(|s| s.owner);
+    let seats = accounts(seats, result);
+    let mut before = vec![];
+    for s in &seats {
+        before.push(
+            db.query_row(
+                "select elo,played from accounts where id=?",
+                [s.owner],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((START, 0)),
+        );
+    }
+    for (s, change) in seats.iter().zip(changes(&before)) {
+        db.execute(
+            "update accounts set elo=elo+?,wins=wins+?,played=played+1,class=?,last_game=? where id=?",
+            params![change, won == Some(s.owner), s.class, now(), s.owner],
+        )?;
     }
     Ok(())
+}
+/// Databases from before Elo: play the ratings through again from the results.
+pub(crate) fn rebuild(db: &Connection) -> anyhow::Result<()> {
+    let mut now: HashMap<i64, (f64, i64)> = HashMap::new();
+    let mut versions: HashMap<(i64, String), f64> = HashMap::new();
+    let mut stmt = db.prepare("select data from games where status='finished' order by rowid")?;
+    for data in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let g: Game = serde_json::from_str(&data?)?;
+        let Some(result) = &g.result else { continue };
+        let seats = accounts(&g.seats, result);
+        let before: Vec<_> = seats
+            .iter()
+            .map(|s| *now.get(&s.owner).unwrap_or(&(START, 0)))
+            .collect();
+        for ((s, change), (elo, played)) in seats.iter().zip(changes(&before)).zip(&before) {
+            now.insert(s.owner, (elo + change, played + 1));
+            let version = s.declared.version.clone().unwrap_or_default();
+            versions.insert((s.owner, version), elo + change);
+        }
+    }
+    for (id, (elo, _)) in now {
+        db.execute("update accounts set elo=? where id=?", params![elo, id])?;
+    }
+    db.execute("update versions set rating=?", [START])?;
+    for ((id, version), elo) in versions {
+        db.execute(
+            "update versions set rating=? where owner=? and version=?",
+            params![elo, id, version],
+        )?;
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn elo() {
+        let even = changes(&[(1200., 50), (1200., 50)]);
+        assert_eq!(even, [10., -10.]);
+        // An upset pays more than the expected result, and new bots move faster.
+        assert!(changes(&[(1200., 50), (1600., 50)])[0] > 18.);
+        assert!(changes(&[(1600., 50), (1200., 50)])[0] < 2.);
+        assert_eq!(changes(&[(1200., 0), (1200., 50)]), [20., -10.]);
+        // Eight equal players: the top gains K/2, the middle hardly moves.
+        let all = changes(&[(1200., 50); 8]);
+        assert!((all[0] - 10.).abs() < 1e-9 && all[3].abs() < 2.);
+        assert!(all.iter().sum::<f64>().abs() < 1e-9);
+        assert_eq!(changes(&[(1200., 50)]), [0.]);
+    }
 }

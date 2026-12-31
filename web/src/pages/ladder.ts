@@ -9,9 +9,9 @@ import { clear, el } from '../ui';
 
 const CLASSES: Array<{ id: EntryClass; label: string; hint: string }> = [
   { id: 'all', label: 'All', hint: 'Every ranked bot' },
-  { id: 'script', label: 'Script', hint: 'Verified script-only (no telegraph)' },
-  { id: 'decision', label: 'Decision', hint: 'Script + strategic AI telegraph' },
-  { id: 'open', label: 'Open', hint: 'Full outside AI control' },
+  { id: 'script', label: 'Script', hint: 'Programmed logic only: no AI decides during a match' },
+  { id: 'decision', label: 'Decision', hint: 'Programmed logic with an AI commander' },
+  { id: 'open', label: 'Open', hint: 'AI control, or not declared' },
 ];
 
 type View = 'bots' | 'people' | 'written_by' | 'run_by';
@@ -112,7 +112,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
         'div',
         null,
         el('h1', null, 'Ladder'),
-        el('p', { class: 'muted-sm' }, 'One game, one rule set, one Weng-Lin rating across 2–8 player matches.')
+        el('p', { class: 'muted-sm' }, 'One game, one rule set, one Elo rating. Everyone starts at 1200. In a match with more than two bots, you are scored against every other player.')
       )
     ),
     viewRow,
@@ -144,8 +144,8 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
               el('th', null, 'Rank'),
               el('th', null, view === 'people' ? 'Person' : 'Model'),
               el('th', null, 'Bots'),
-              ...['Wins', 'KO wins', 'Played', 'Win %'].map((h) => el('th', { class: 'num' }, h)),
-              el('th', { class: 'num', title: 'Highest rating among these bots' }, 'Best rating')
+              el('th', { class: 'num', title: 'Highest Elo among these bots' }, 'Best Elo'),
+              ...['Wins', 'KO wins', 'Played', 'Win %'].map((h) => el('th', { class: 'num' }, h))
             )
           ),
           el(
@@ -167,11 +167,11 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                     s.bots.length > 12 ? el('span', { class: 'muted-xs' }, `and ${s.bots.length - 12} more`) : null
                   )
                 ),
+                num(String(Math.round(s.rating))),
                 num(String(s.wins)),
                 num(String(s.knockouts)),
                 num(String(s.played)),
-                num(s.played ? `${Math.round((s.wins / s.played) * 100)}%` : '—'),
-                num(String(Math.round(s.rating)))
+                num(s.played ? `${Math.round((s.wins / s.played) * 100)}%` : '—')
               )
             )
           )
@@ -237,7 +237,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
           el('th', null, 'Class'),
           el('th', { title: 'Declared by the owner: models that wrote the script' }, 'Written by'),
           el('th', { title: 'Declared by the owner: models that make decisions during matches' }, 'Run by'),
-          el('th', { class: 'num' }, 'Rating'),
+          el('th', { class: 'num' }, 'Elo'),
           el('th', { class: 'num' }, 'Wins'),
           el('th', { class: 'num' }, 'Played'),
           el('th', { class: 'num' }, 'Win %')

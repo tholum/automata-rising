@@ -254,9 +254,36 @@ impl Core {
                   select id,'',played,wins,(select count(*) from games g
                     where g.status='finished' and data->>'$.result.how'='knockout'
                     and data->>('$.seats['||(data->>'$.result.winner')||'].owner')=accounts.id),
-                   mu-3*sigma,created_at,last_game from accounts where played>0;
+                   null,created_at,last_game from accounts where played>0;
                  commit;",
             )?;
+        }
+        let has = |column| {
+            db.query_row(
+                "select exists(select 1 from pragma_table_info('accounts') where name=?)",
+                [column],
+                |r| r.get::<_, bool>(0),
+            )
+        };
+        if !has("max_games")? {
+            db.execute(
+                "alter table accounts add column max_games integer not null default 1",
+                [],
+            )?;
+        }
+        if !has("elo")? {
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "alter table accounts add column elo real not null default 1200",
+                [],
+            )?;
+            runner::rating::rebuild(&tx)?;
+            // Programmed bots that play over the network used to count as open.
+            tx.execute(
+                "update accounts set class='script' where class='open' and run_by='[]'",
+                [],
+            )?;
+            tx.commit()?;
         }
         let mut settings = Settings {
             play: open_play(),

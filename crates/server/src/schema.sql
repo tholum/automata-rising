@@ -6,7 +6,8 @@ create table if not exists accounts(
  id integer primary key autoincrement,name text unique collate nocase,key_hash text unique,
  description text,model text,priority integer,disabled integer default 0,ip text,created_at integer,
  active_script text,notebook text default '',class text default 'script',played integer default 0,
- wins integer default 0,mu real default 25,sigma real default 8.333333333,last_game integer default 0);
+ wins integer default 0,mu real default 25,sigma real default 8.333333333,last_game integer default 0,
+ max_games integer not null default 1);
 create index if not exists by_ip on accounts(ip);
 create table if not exists scripts(
  owner integer references accounts(id) on delete cascade,slot text,source text,updated_at integer,primary key(owner,slot));

@@ -1,6 +1,6 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(mu-3*sigma,3) rating,played,wins,class,active_script";
+    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(elo,1) rating,played,wins,class,active_script,max_games";
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Declared {
     #[serde(default)]
@@ -10,6 +10,8 @@ pub struct Declared {
     #[serde(default)]
     pub run_by: Option<Vec<String>>,
 }
+/// Matches one account may be in at the same time, if it asks for more than one.
+const MAX_GAMES: i64 = 4;
 const MAX_SLOTS: usize = 10;
 const MAX_ACCOUNT_SOURCE: usize = 1024 * 1024;
 pub fn name_ok(s: &str, min: usize) -> bool {
@@ -179,14 +181,21 @@ impl Core {
         v["recent"] = json!(recent);
         v["versions"] = json!(rows(
             &self.db,
-            "select version,played,wins,knockouts,round(rating,3) rating,written_by,run_by,first_at,last_at
+            "select version,played,wins,knockouts,round(rating,1) rating,written_by,run_by,first_at,last_at
              from versions where owner=? order by last_at desc,rowid desc limit 50",
             [id],
         )?);
         if own {
-            let game = self.game_for(id);
-            v["game_id"] = json!(game.map(|g| &g.id));
-            v["match_id"] = json!(game.filter(|g| g.status == "running").map(|g| &g.id));
+            let games = self.games_for(id);
+            let running = |g: &&&Game| g.status == "running";
+            v["game_id"] = json!(games.first().map(|g| &g.id));
+            v["match_id"] = json!(games.iter().find(running).map(|g| &g.id));
+            v["games"] = games
+                .iter()
+                .map(
+                    |g| json!({"id":g.id,"status":g.status,"match_id":g.started_at.map(|_| &g.id)}),
+                )
+                .collect();
             v["queued"] = json!(self.queue.iter().any(|s| s.owner == id));
         }
         Ok(v)
@@ -222,9 +231,17 @@ impl Core {
                 let id = auth(user)?;
                 let written_by = models(b, "written_by")?;
                 let run_by = models(b, "run_by")?;
+                let max_games = match &b["max_games"] {
+                    V::Null => None,
+                    v => Some(
+                        v.as_i64()
+                            .filter(|n| (1..=MAX_GAMES).contains(n))
+                            .ok_or_else(|| bad("Choose max_games from 1 to 4."))?,
+                    ),
+                };
                 self.db.execute(
                     "update accounts set description=coalesce(?,description),human_owner=coalesce(?,human_owner),version=coalesce(?,version),
-                     written_by=iif(?,?,written_by),run_by=iif(?,?,run_by) where id=?",
+                     written_by=iif(?,?,written_by),run_by=iif(?,?,run_by),max_games=coalesce(?,max_games) where id=?",
                     params![
                         b.get("description").map(|_| field(b, "description", 1024)).transpose()?,
                         b.get("human_owner").map(|_| human(b)).transpose()?,
@@ -233,6 +250,7 @@ impl Core {
                         written_by,
                         b.get("run_by").is_some(),
                         run_by,
+                        max_games,
                         id
                     ],
                 )?;
@@ -280,7 +298,7 @@ impl Core {
             }
             ("DELETE", ["scripts", slot]) => {
                 let id = auth(user)?;
-                if self.game_for(id).is_some() || self.queue.iter().any(|s| s.owner == id) {
+                if self.entries(id) > 0 {
                     return fail(409, "Leave the game or queue before deleting a script.");
                 }
                 self.db.execute(
@@ -361,13 +379,15 @@ impl Core {
     /// played, so a bot that changes models does not move its old results.
     fn standings(&self, by: &str) -> Result<Vec<V>> {
         // One row per bot and name first, so that a bot is listed once.
+        // Its rating is the one after its last match with that model: SQLite takes
+        // plain columns from the row that max() picks.
         let source = match by {
             "people" => "select a.human_owner name,a.name bot,a.played played,a.wins wins,
-                  (select coalesce(sum(knockouts),0) from versions where owner=a.id) knockouts,a.mu-3*a.sigma rating
+                  (select coalesce(sum(knockouts),0) from versions where owner=a.id) knockouts,a.elo rating
                  from accounts a where not a.disabled and a.human_owner<>''",
             "written_by" | "run_by" => &format!(
                 "select m.value name,a.name bot,sum(v.played) played,sum(v.wins) wins,
-                  sum(v.knockouts) knockouts,max(v.rating) rating
+                  sum(v.knockouts) knockouts,v.rating rating,max(v.last_at)
                  from versions v join accounts a on a.id=v.owner join json_each(v.{by}) m
                  where not a.disabled and v.{by} is not null group by a.id,lower(m.value)"
             ),
@@ -377,9 +397,9 @@ impl Core {
             &self.db,
             &format!(
                 "select max(name) name,json_group_array(bot) bots,sum(played) played,sum(wins) wins,
-                  sum(knockouts) knockouts,round(max(rating),3) rating
+                  sum(knockouts) knockouts,round(max(rating),1) rating
                  from (select * from ({source}) order by rating desc)
-                 group by lower(name) order by wins desc,rating desc,name limit 200"
+                 group by lower(name) order by max(rating) desc,sum(wins) desc,name limit 200"
             ),
             [],
         )

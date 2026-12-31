@@ -261,6 +261,9 @@ export interface Account extends Declared {
   game_id?: string | null;
   match_id?: string | null;
   queued?: boolean;
+  /** Own profile only: open and running games, oldest first. */
+  games?: Array<{ id: string; status: string; match_id: string | null }>;
+  max_games?: number;
   disabled?: boolean;
   created_at?: number;
   last_seen?: number;

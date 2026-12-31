@@ -6,13 +6,31 @@ use serde::{Deserialize, Serialize};
 pub enum Job {
     Idle,
     /// goal cell for the path field, then the unit's own spot
-    Move { x: f32, y: f32, cell: u16 },
-    Attack { x: f32, y: f32, cell: u16 },
-    Target { id: u32 },
+    Move {
+        x: f32,
+        y: f32,
+        cell: u16,
+    },
+    Attack {
+        x: f32,
+        y: f32,
+        cell: u16,
+    },
+    Target {
+        id: u32,
+    },
     Hold,
-    Mine { ore: u16 },
-    Build { kind: BuildingKind, x: f32, y: f32 },
-    Repair { id: u32 },
+    Mine {
+        ore: u16,
+    },
+    Build {
+        kind: BuildingKind,
+        x: f32,
+        y: f32,
+    },
+    Repair {
+        id: u32,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,13 +85,34 @@ pub struct Building {
 
 /// What a seat remembers of an enemy building.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Memory { pub id: u32, pub pid: u32, pub owner: u8, pub kind: BuildingKind, pub x: f32, pub y: f32, pub hp: f32, pub built: f32, pub seen: u32 }
+pub struct Memory {
+    pub id: u32,
+    pub pid: u32,
+    pub owner: u8,
+    pub kind: BuildingKind,
+    pub x: f32,
+    pub y: f32,
+    pub hp: f32,
+    pub built: f32,
+    pub seen: u32,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Shell { pub owner: u8, pub from: (f32, f32), pub to: (f32, f32), pub start: u32, pub land: u32, pub kind: UnitKind }
+pub struct Shell {
+    pub owner: u8,
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub start: u32,
+    pub land: u32,
+    pub kind: UnitKind,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Relay { pub owner: Option<u8>, pub taking: Option<u8>, pub progress: f32 }
+pub struct Relay {
+    pub owner: Option<u8>,
+    pub taking: Option<u8>,
+    pub progress: f32,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Player {
@@ -120,14 +159,41 @@ pub struct State {
 /// Same as `ar_proto::Event`, whose JSON tagging the snapshot format can't read back.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Ev {
-    Rejected { order: String, reason: String },
-    UnitLost { id: u32, kind: UnitKind, x: f32, y: f32 },
-    BuildingLost { id: u32, kind: BuildingKind },
-    UnitReady { id: u32, kind: UnitKind },
-    BuildingReady { id: u32, kind: BuildingKind },
-    UnderAttack { id: u32, x: f32, y: f32 },
-    RelayTaken { relay: u8, owner: u8 },
-    KnockedOut { player: u8, by: Option<u8> },
+    Rejected {
+        order: String,
+        reason: String,
+    },
+    UnitLost {
+        id: u32,
+        kind: UnitKind,
+        x: f32,
+        y: f32,
+    },
+    BuildingLost {
+        id: u32,
+        kind: BuildingKind,
+    },
+    UnitReady {
+        id: u32,
+        kind: UnitKind,
+    },
+    BuildingReady {
+        id: u32,
+        kind: BuildingKind,
+    },
+    UnderAttack {
+        id: u32,
+        x: f32,
+        y: f32,
+    },
+    RelayTaken {
+        relay: u8,
+        owner: u8,
+    },
+    KnockedOut {
+        player: u8,
+        by: Option<u8>,
+    },
 }
 impl From<Ev> for Event {
     fn from(e: Ev) -> Event {

@@ -52,7 +52,7 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
         el(
           'div',
           { class: 'kpi-row' },
-          el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Rating'), el('strong', { class: 'kpi-val mono' }, String(Math.round(acc.rating)))),
+          el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Elo'), el('strong', { class: 'kpi-val mono' }, String(Math.round(acc.rating)))),
           el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Wins'), el('strong', { class: 'kpi-val mono' }, String(acc.wins))),
           el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Played'), el('strong', { class: 'kpi-val mono' }, String(acc.played))),
           el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Win Rate'), el('strong', { class: 'kpi-val mono' }, wr))
@@ -143,7 +143,7 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
                     null,
                     ...['Version', 'Written by', 'Run by'].map((h) => el('th', null, h)),
                     ...['Played', 'Wins', 'Win %', 'KO wins'].map((h) => el('th', { class: 'num' }, h)),
-                    el('th', { class: 'num', title: 'Rating after the last match this version played' }, 'Rating'),
+                    el('th', { class: 'num', title: 'Elo after the last match this version played' }, 'Elo'),
                     el('th', null, 'Last match')
                   )
                 ),
