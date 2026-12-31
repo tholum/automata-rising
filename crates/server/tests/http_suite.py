@@ -353,6 +353,62 @@ class Integration(unittest.TestCase):
         self.assertEqual([len(self.call("me", key)["games"]) for key in keys], [3, 3])
         self.assertTrue(all(len(g["seats"]) == 2 for g in self.call("games")["games"] if g["status"] == "running"))
 
+    def test_updates_on_a_full_ladder(self):
+        s = self.s
+        s.settings(test_limit=1000, max_matches=2)
+        keys = [self.signup(n) for n in ("alpha", "bravo", "charlie", "delta")]
+        for key in keys:
+            self.call("scripts/bot", key, data="ok", method="PUT")
+            self.call("me", key, {"max_games": 4}, method="PATCH")
+        for key in keys:
+            self.call("scripts/bot/activate", key, {})
+
+        def row(name):
+            with sqlite3.connect(s.dir / "ar.db") as db:
+                return db.execute("select settled,rated_source,elo from accounts where name=?", [name]).fetchone()
+
+        def until(check):
+            for _ in range(400):
+                if check():
+                    return
+                time.sleep(.05)
+            self.fail("Timed out")
+
+        until(lambda: row("alpha")[0] > 1)
+        self.assertTrue(self.call("accounts/alpha")["settling"])
+        old = row("alpha")[1]
+        self.assertEqual(old, hashlib.sha256(b"ok").hexdigest())
+        self.assertNotIn(old, json.dumps(self.call("games")))
+        # The ladder keeps both workers busy, and still lets every upload in.
+        for i in range(6):
+            self.call("scripts/bot", keys[0], data=f"new {i}", method="PUT")
+        # New code on a settled bot starts over, whatever its version says.
+        for key in keys:
+            self.call("ladder/leave", key, {})
+        until(lambda: all(g["status"] != "running" for g in self.call("games")["games"]))
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("update accounts set settled=300,rated_source=?", [old])
+        for key in keys:
+            self.call("scripts/bot/activate", key, {})
+        new = hashlib.sha256(b"new 5").hexdigest()
+        until(lambda: row("alpha")[1] == new)
+        self.assertLess(row("alpha")[0], 20)
+        # The others kept their code, so they stay settled.
+        self.assertGreaterEqual(row("bravo")[0], 300)
+        self.assertFalse(self.call("accounts/bravo")["settling"])
+        # An older database: Elo stays, and bots with many matches are settled.
+        for key in keys:
+            self.call("ladder/leave", key, {})
+        until(lambda: all(g["status"] != "running" for g in self.call("games")["games"]))
+        elo = row("alpha")[2]
+        s.stop()
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("update accounts set played=50")
+            for column in ["settled", "rated_source"]:
+                db.execute(f"alter table accounts drop column {column}")
+        s.start()
+        self.assertEqual(row("alpha"), (50, None, elo))
+
     def test_revoked_sockets_and_quotas(self):
         s = self.s
         s.settings(test_limit=100)

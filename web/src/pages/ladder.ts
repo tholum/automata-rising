@@ -260,7 +260,10 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                 { class: 'bot-cell' },
                 createEmblemImg(accountSeatIndex(a.id), 24),
                 navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link'),
-                a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null
+                a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null,
+                a.settling
+                  ? el('span', { class: 'badge badge-muted', title: 'New or changed code: its Elo still moves fast' }, 'Settling')
+                  : null
               )
             ),
             el('td', { class: 'muted-sm' }, a.human_owner ? navLink(`/ladder?by=people&q=${encodeURIComponent(a.human_owner)}`, a.human_owner, 'link-subtle') : '—'),

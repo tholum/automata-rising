@@ -258,6 +258,8 @@ export interface Account extends Declared {
   active_script?: string | null;
   recent?: RecentMatch[];
   versions?: VersionRecord[];
+  /** New or changed code: its Elo still moves fast. */
+  settling?: boolean;
   game_id?: string | null;
   match_id?: string | null;
   queued?: boolean;
