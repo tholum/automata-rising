@@ -231,6 +231,24 @@ export interface Standing {
   rating: number;
 }
 
+/** A bot's latest public match. */
+export interface LastMatch {
+  match_id: string;
+  place: number;
+  players: number;
+  ended_at: number;
+}
+
+export interface LadderLive {
+  /** Server time in seconds. */
+  now: number;
+  /** Changes whenever a match finishes. */
+  results: number;
+  playing: Game[];
+  /** Exact for a hosted game with a set time. Otherwise the latest it can be. */
+  next: { at: number; exact: boolean } | null;
+}
+
 /** What one version of a bot has done. An empty version means none was declared. */
 export interface VersionRecord extends Declared {
   version: string;
@@ -262,6 +280,8 @@ export interface Account extends Declared {
   settling?: boolean;
   /** Elo won or lost in the last hour. Null without a match in that time. */
   last_hour?: number | null;
+  /** Ladder rows only. */
+  last_match?: LastMatch | null;
   game_id?: string | null;
   match_id?: string | null;
   queued?: boolean;

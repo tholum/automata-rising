@@ -91,6 +91,53 @@ impl Game {
                 .is_some_and(|t| t <= now() && (self.seats.len() >= 2 || self.fill_with_bots))
     }
 }
+/// How a bot's latest public match went, for the ladder.
+#[derive(Clone, Serialize)]
+pub struct LastMatch {
+    match_id: String,
+    place: usize,
+    players: usize,
+    ended_at: i64,
+}
+impl Game {
+    /// Every account in this match with its result. Empty for private matches.
+    pub fn last_matches(&self, ended_at: i64) -> Vec<(i64, LastMatch)> {
+        let Some(result) = self.result.as_ref().filter(|_| !self.private) else {
+            return vec![];
+        };
+        let placed = result.placing.iter().enumerate();
+        placed
+            .filter_map(|(i, &seat)| Some((i, self.seats.get(seat as usize)?)))
+            .filter(|(_, s)| s.owner != 0)
+            .map(|(i, s)| {
+                let last = LastMatch {
+                    match_id: self.id.clone(),
+                    place: i + 1,
+                    players: self.seats.len(),
+                    ended_at,
+                };
+                (s.owner, last)
+            })
+            .collect()
+    }
+}
+/// The latest result of each bot, from the matches played before a restart.
+pub fn load_last(db: &Connection) -> anyhow::Result<HashMap<i64, LastMatch>> {
+    let mut last: HashMap<i64, LastMatch> = HashMap::new();
+    let mut stmt = db
+        .prepare("select data from games where status='finished' order by rowid desc limit 2000")?;
+    for data in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let g: Game = serde_json::from_str(&data?)?;
+        let ticks = g.result.as_ref().map_or(0, |r| r.end_tick);
+        let ended_at = g.started_at.unwrap_or(g.created_at) + (ticks / TPS + g.delay_s) as i64;
+        for (owner, m) in g.last_matches(ended_at) {
+            if last.get(&owner).is_none_or(|l| l.ended_at < m.ended_at) {
+                last.insert(owner, m);
+            }
+        }
+    }
+    Ok(last)
+}
 pub type Met = HashMap<i64, HashMap<i64, f64>>;
 /// The best opponents for a bot out of those that are free: close in Elo, since
 /// a foregone result says little, and not the ones it just played.
@@ -248,6 +295,43 @@ impl Core {
         }
         Ok(games)
     }
+    /// Who plays now and when the next match starts. Private games stay out.
+    fn ladder_live(&self, user: Option<i64>) -> Result<V> {
+        let mut playing: Vec<_> = self
+            .games
+            .values()
+            .filter(|g| g.status == "running" && !g.private)
+            .collect();
+        playing.sort_by_key(|g| (g.started_at, &g.id));
+        // A hosted game with a set time starts then, if enough bots are in.
+        let hosted = self
+            .games
+            .values()
+            .filter(|g| g.status == "open" && !g.private)
+            .filter(|g| g.seats.len() >= 2 || g.fill_with_bots)
+            .filter_map(|g| g.start_at)
+            .min()
+            .map(|at| (at, true));
+        // Ladder matches are made when bots come free, which is at the latest
+        // when the oldest match reaches its time limit.
+        let ladder = if self.settings.ladder {
+            playing
+                .iter()
+                .filter(|g| g.automatic)
+                .filter_map(|g| g.started_at)
+                .min()
+                .map(|at| (at + (MATCH_TICKS / TPS) as i64, false))
+        } else {
+            None
+        };
+        let next = hosted.into_iter().chain(ladder).min();
+        Ok(json!({
+            "now":now(),
+            "results":self.results,
+            "playing":playing.iter().map(|g|self.public_game(g,user)).collect::<Vec<_>>(),
+            "next":next.map(|(at,exact)|json!({"at":at,"exact":exact})),
+        }))
+    }
     pub fn cancel(&mut self, id: &str) -> Result<()> {
         let mut g = self.games.get(id).ok_or_else(missing)?.clone();
         g.status = "void".into();
@@ -349,6 +433,7 @@ impl Core {
     pub fn lobby(&mut self, m: &str, r: &[&str], user: Option<i64>, b: &V) -> Result<Option<V>> {
         let out = match (m, r) {
             ("GET", ["games"]) => json!({"games":self.list_games(user,false)?}),
+            ("GET", ["ladder", "live"]) => self.ladder_live(user)?,
             ("GET", [k @ ("games" | "matches"), id]) => {
                 let g = self.game(id)?;
                 if *k == "matches" && g.started_at.is_none() {

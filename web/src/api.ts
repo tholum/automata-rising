@@ -12,6 +12,7 @@ import type {
   EntryClass,
   Frame,
   Game,
+  LadderLive,
   LogEntry,
   PowChallenge,
   RedeemInviteResponse,
@@ -179,6 +180,8 @@ export const api = {
 
   ladder: (cls: EntryClass = 'all') =>
     request<{ ladder: Account[] }>(`/ladder?class=${encodeURIComponent(cls)}`, { auth: false }),
+
+  ladderLive: () => request<LadderLive>('/ladder/live', { auth: false }),
 
   games: () => request<{ games: Game[] }>('/games', { auth: false }),
 

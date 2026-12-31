@@ -131,6 +131,8 @@ impl Core {
             )?;
         }
         tx.commit()?;
+        self.last.extend(g.last_matches(now()));
+        self.results += 1;
         l.publish(end);
         self.games.remove(id);
         self.live.remove(id);

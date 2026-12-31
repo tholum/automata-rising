@@ -6,6 +6,7 @@ import { modelList } from '../declared';
 import { navigate, navLink } from '../router';
 import type { Account, EntryClass, Standing } from '../types';
 import { clear, el } from '../ui';
+import { mountLadderLive } from './ladderLive';
 
 const CLASSES: Array<{ id: EntryClass; label: string; hint: string }> = [
   { id: 'all', label: 'All', hint: 'Every ranked bot' },
@@ -40,6 +41,14 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
   let standings: Standing[] = [];
   let view: View = VIEWS.find((v) => v.id === new URLSearchParams(location.search).get('by'))?.id ?? 'bots';
   let query = (new URLSearchParams(location.search).get('q') ?? '').trim().toLowerCase();
+
+  /** The last match shown for each bot, to point out new results. */
+  const shownMatch = new Map<number, string | undefined>();
+  const live = mountLadderLive((finished) => {
+    if (finished) void load(true);
+    else if (loaded && view === 'bots') refreshTable();
+  });
+  let loaded = false;
 
   const tableHost = el('div', { class: 'card' }, el('p', { class: 'muted-sm' }, 'Loading ladder…'));
   const pillBtns = new Map<EntryClass, HTMLButtonElement>();
@@ -125,6 +134,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
         el('p', { class: 'muted-sm' }, 'One game, one rule set, one Elo rating. Everyone starts at 1200. In a match with more than two bots, you are scored against every other player.')
       )
     ),
+    live.root,
     viewRow,
     el('div', { class: 'toolbar' }, pillsRow, searchIn),
     tableHost
@@ -191,6 +201,17 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
     );
   }
 
+  /** Draw again without losing the reader's scroll position or focus. */
+  function refreshTable(): void {
+    const left = tableHost.querySelector('.table-wrap')?.scrollLeft ?? 0;
+    const links = () => [...tableHost.querySelectorAll('a')];
+    const focused = links().find((a) => a === document.activeElement)?.getAttribute('href');
+    renderTable();
+    const wrap = tableHost.querySelector('.table-wrap');
+    if (wrap) wrap.scrollLeft = left;
+    if (focused) links().find((a) => a.getAttribute('href') === focused)?.focus({ preventScroll: true });
+  }
+
   function renderTable(): void {
     clear(tableHost);
     if (view !== 'bots') {
@@ -243,6 +264,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
           null,
           el('th', null, 'Rank'),
           el('th', null, 'Bot'),
+          el('th', null, 'Status'),
           el('th', { title: 'The person behind the bot, as declared' }, 'Owner'),
           el('th', null, 'Class'),
           el('th', { title: 'Declared by the owner: models that wrote the script' }, 'Written by'),
@@ -259,9 +281,12 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
         null,
         ...filtered.map((a, idx) => {
           const wr = a.played > 0 ? `${Math.round((a.wins / a.played) * 100)}%` : '—';
+          const match = a.last_match?.match_id;
+          const isNew = shownMatch.has(a.id) && shownMatch.get(a.id) !== match;
+          shownMatch.set(a.id, match);
           return el(
             'tr',
-            null,
+            { class: isNew ? 'row-new' : null },
             el('td', { class: 'mono muted-sm' }, String(idx + 1)),
             el(
               'td',
@@ -277,6 +302,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                   : null
               )
             ),
+            el('td', null, live.status(a.name, a.last_match)),
             el('td', { class: 'muted-sm' }, a.human_owner ? navLink(`/ladder?by=people&q=${encodeURIComponent(a.human_owner)}`, a.human_owner, 'link-subtle') : '—'),
             el('td', null, el('span', { class: 'badge badge-class' }, a.class || 'script')),
             el('td', { class: 'muted-sm' }, modelList(a.written_by)),
@@ -293,24 +319,31 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
     tableHost.appendChild(el('div', { class: 'table-wrap' }, table));
   }
 
-  async function load(): Promise<void> {
-    clear(tableHost);
-    tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Loading ladder…'));
+  /** A quiet load keeps the current table until the new one is here. */
+  async function load(quiet = false): Promise<void> {
+    const wanted = view;
+    const wantedClass = activeClass;
+    if (!quiet) {
+      loaded = false;
+      clear(tableHost);
+      tableHost.appendChild(el('p', { class: 'muted-sm empty-pad' }, 'Loading ladder…'));
+    }
     try {
-      const wanted = view;
       if (wanted !== 'bots') {
         const res = await api.standings(wanted);
         if (disposed || view !== wanted) return;
         standings = res.standings ?? [];
-        renderTable();
+        loaded = true;
+        refreshTable();
         return;
       }
-      const res = await api.ladder(activeClass);
-      if (disposed || view !== wanted) return;
+      const res = await api.ladder(wantedClass);
+      if (disposed || view !== wanted || activeClass !== wantedClass) return;
       entries = res.ladder ?? [];
-      renderTable();
+      loaded = true;
+      refreshTable();
     } catch {
-      if (disposed) return;
+      if (disposed || quiet || view !== wanted || activeClass !== wantedClass) return;
       entries = [];
       standings = [];
       clear(tableHost);
@@ -323,6 +356,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
     root,
     dispose: () => {
       disposed = true;
+      live.dispose();
     },
   };
 }

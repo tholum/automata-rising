@@ -2176,3 +2176,27 @@ body.is-arena .site-main {
 .profile-head .badge { align-self: center; }
 
 .ladder-views { margin-bottom: 12px; }
+
+.live-panel { margin-bottom: 16px; }
+.live-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 10px;
+}
+.live-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 1.1rem; }
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ember);
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+@keyframes live-pulse { 50% { opacity: 0.35; } }
+.live-matches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 8px; }
+.live-names { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; overflow-wrap: anywhere; }
+.bot-status { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 0.84rem; }
+.row-new { animation: row-new 3s ease-out; }
+@keyframes row-new { from { background: rgba(212, 162, 76, 0.32); } }
