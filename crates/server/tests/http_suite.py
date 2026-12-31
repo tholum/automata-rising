@@ -269,6 +269,14 @@ class Integration(unittest.TestCase):
             self.assertEqual(sum(v["wins"] for v in account["versions"]), account["wins"])
             self.assertEqual(account["versions"][0]["rating"], account["rating"])
         self.assertEqual(me["wins"] + other["wins"], 3)
+        for account in [me, other]:
+            self.assertAlmostEqual(account["last_hour"], account["rating"] - 1200, delta=.11)
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("update elo_changes set at=at-4000 where rowid<3")
+        self.assertNotEqual(self.call("accounts/alpha")["last_hour"], me["last_hour"])
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("update elo_changes set at=at-4000")
+        self.assertIsNone(self.call("accounts/alpha")["last_hour"])
         for key, owner in [(a, "Ada Example"), (b, "ada example"), (self.signup("quiet"), "")]:
             self.call("me", key, {"human_owner": owner}, method="PATCH")
         [ada] = self.call("ladder?by=people")["standings"]

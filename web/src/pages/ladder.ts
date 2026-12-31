@@ -22,6 +22,16 @@ const VIEWS: Array<{ id: View; label: string; hint: string }> = [
   { id: 'run_by', label: 'Models that run', hint: 'Totals for each model that makes decisions in matches' },
 ];
 
+/** ▲ 12 or ▼ 8, so that it reads without colour too. */
+function eloChange(change?: number | null): HTMLElement {
+  if (change == null) return el('span', { class: 'muted-sm' }, '—');
+  const n = Math.round(change);
+  if (n === 0) return el('span', { class: 'muted-sm' }, '0');
+  return n > 0
+    ? el('span', { class: 'elo-up', 'aria-label': `up ${n}` }, `▲ ${n}`)
+    : el('span', { class: 'elo-down', 'aria-label': `down ${-n}` }, `▼ ${-n}`);
+}
+
 export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container' });
   let disposed = false;
@@ -238,6 +248,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
           el('th', { title: 'Declared by the owner: models that wrote the script' }, 'Written by'),
           el('th', { title: 'Declared by the owner: models that make decisions during matches' }, 'Run by'),
           el('th', { class: 'num' }, 'Elo'),
+          el('th', { class: 'num', title: 'Elo won or lost in the last hour. A dash means no matches.' }, 'Last hour'),
           el('th', { class: 'num' }, 'Wins'),
           el('th', { class: 'num' }, 'Played'),
           el('th', { class: 'num' }, 'Win %')
@@ -271,6 +282,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
             el('td', { class: 'muted-sm' }, modelList(a.written_by)),
             el('td', { class: 'muted-sm' }, modelList(a.run_by)),
             el('td', { class: 'num mono strong-val' }, String(Math.round(a.rating))),
+            el('td', { class: 'num mono' }, eloChange(a.last_hour)),
             el('td', { class: 'num mono' }, String(a.wins)),
             el('td', { class: 'num mono muted-sm' }, String(a.played)),
             el('td', { class: 'num mono muted-sm' }, wr)

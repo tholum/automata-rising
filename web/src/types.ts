@@ -260,6 +260,8 @@ export interface Account extends Declared {
   versions?: VersionRecord[];
   /** New or changed code: its Elo still moves fast. */
   settling?: boolean;
+  /** Elo won or lost in the last hour. Null without a match in that time. */
+  last_hour?: number | null;
   game_id?: string | null;
   match_id?: string | null;
   queued?: boolean;

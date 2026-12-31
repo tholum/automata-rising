@@ -72,6 +72,12 @@ export function formatRelativeTime(unixSec?: number | null): string {
   return new Date(unixSec * 1000).toLocaleDateString();
 }
 
+/** Short local date and time, such as "Dec 31, 2026, 9:05 AM". */
+export function formatDateTime(unixSec?: number | null): string {
+  if (!unixSec) return '—';
+  return new Date(unixSec * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 export function formatTimestamp(unixSec?: number | null): string {
   if (!unixSec) return '—';
   return new Date(unixSec * 1000).toLocaleString();

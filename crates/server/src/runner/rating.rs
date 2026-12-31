@@ -83,7 +83,12 @@ pub(super) fn update(db: &Connection, g: &Game, result: &MatchResult) -> Result<
             "update accounts set elo=elo+?,wins=wins+?,played=played+1,class=?,last_game=? where id=?",
             params![change, won == Some(s.owner), s.class, now(), s.owner],
         )?;
+        db.execute(
+            "insert into elo_changes select id,?,? from accounts where id=?",
+            params![now(), change, s.owner],
+        )?;
     }
+    db.execute("delete from elo_changes where at<?", [now() - 86400])?;
     Ok(())
 }
 /// Databases from before Elo: play the ratings through again from the results.
