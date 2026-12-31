@@ -3,6 +3,7 @@
 // participants-only switch, invites, filterable accounts with dry-run preview bulk actions,
 // addresses & CIDR blocks with "block all non-participating" dry-run preview, games cancel, audit log.
 
+import { speedLabel } from './ladderLive';
 import { ApiError, api } from '../api';
 import { navigate } from '../router';
 import type {
@@ -61,6 +62,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
     socket_limit: 8,
     participants_only: false,
     max_matches: 8,
+    cpu_target: 65,
     ladder: true,
     announcement: '',
     expire_days: 30,
@@ -606,7 +608,20 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       buildSignupChartSvg()
     );
 
-    panel.append(inviteMasterCard, kpis, advancedDetails, chartCard, annCard);
+    const p = overview.pace;
+    const paceCard = el(
+      'div',
+      { class: 'card stack-sm' },
+      el('div', { class: 'card-head' }, el('h2', null, 'Ladder Speed'), el('span', { class: 'mono' }, p ? speedLabel(p.speed) : '—')),
+      el(
+        'p',
+        { class: 'muted-sm' },
+        p
+          ? `CPU ${p.cpu}% (target ${p.target}%) · ${p.fast} fast matches · ${p.per_hour} ladder matches an hour · matches reach ${p.kept}% of the speed`
+          : 'No data yet.'
+      )
+    );
+    panel.append(inviteMasterCard, kpis, paceCard, advancedDetails, chartCard, annCard);
   }
 
   // ---- 2. Invites ----
@@ -1359,6 +1374,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
     const testLim = numField('Test & upload limit / min / subnet', settings.test_limit);
     const sockLim = numField('Concurrent sockets / subnet', settings.socket_limit);
     const maxM = numField('Max simultaneous matches (1–8)', settings.max_matches, 1, 8);
+    const cpuT = numField('CPU target for fast ladder matches (%, 20–90)', settings.cpu_target ?? 65, 20, 90);
     const expD = numField('Account/replay expiry (days)', settings.expire_days, 1, 3650);
 
     const form = el(
@@ -1368,7 +1384,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
       el('label', { class: 'check-row' }, autoStepCb, 'Automatic signup step-up on traffic spikes'),
       el('label', { class: 'check-row' }, ladderCb, 'Automatic ladder matches enabled'),
       el('label', { class: 'check-row' }, partCb, 'Participants-only lockdown mode'),
-      el('div', { class: 'form-grid-2' }, powTh.wrap, invTh.wrap, sigLim.wrap, apiLim.wrap, testLim.wrap, sockLim.wrap, maxM.wrap, expD.wrap),
+      el('div', { class: 'form-grid-2' }, powTh.wrap, invTh.wrap, sigLim.wrap, apiLim.wrap, testLim.wrap, sockLim.wrap, maxM.wrap, cpuT.wrap, expD.wrap),
       el('div', { class: 'row-gap' }, el('button', { type: 'submit', class: 'btn btn-primary' }, 'Save settings'))
     );
 
@@ -1386,6 +1402,7 @@ export function mountAdminPage(): { root: HTMLElement; dispose: () => void } {
           test_limit: Number(testLim.inp.value),
           socket_limit: Number(sockLim.inp.value),
           max_matches: Number(maxM.inp.value),
+          cpu_target: Number(cpuT.inp.value),
           expire_days: Number(expD.inp.value),
         });
         settings = { ...settings, ...updated };

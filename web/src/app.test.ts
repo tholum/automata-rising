@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseReplayJsonl } from './api';
 import { modelDetail, modelField, modelLine, modelList } from './declared';
-import { clock, lastResult, nextMatch } from './pages/ladderLive';
+import { clock, elapsed, lastResult, nextMatch, speedLabel } from './pages/ladderLive';
 import { PLAYER_PALETTE } from './palette';
 import { leadingZeroBits, sha256String, solvePowChunk, verifyPow } from './pow';
 import { parseRoute } from './router';
@@ -32,6 +32,13 @@ describe('Live ladder', () => {
     expect(next(172, true)).toBe('Next match in 1:12');
     expect(next(172, false)).toBe('Next match in 1:12 or sooner');
     expect(next(100, false)).toBe('Next match any moment now');
+  });
+  it('counts match time at the speed of the match', () => {
+    const g = { id: 'g', players: 2, map: 'foundry', status: 'running' as const, seats: [], started_at: 90 };
+    expect(elapsed(g, 100, 100)).toBe('0:10');
+    expect(elapsed({ ...g, tick: 600, speed: 8 }, 102, 100)).toBe('1:16');
+    expect(elapsed({ ...g, tick: 5990, speed: 8 }, 102, 100)).toBe('10:00');
+    expect([1.96, 7.25, 11.6].map(speedLabel)).toEqual(['2×', '7.3×', '12×']);
   });
 });
 

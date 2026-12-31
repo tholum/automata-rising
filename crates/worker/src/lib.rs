@@ -317,13 +317,16 @@ pub fn play(
     for error in errors {
         emit(&error)?;
     }
-    let clock = Instant::now();
+    let mut speed = start.speed;
+    let mut due = Instant::now();
     let mut totals = vec![0; seats.len()];
     let mut log = verify::Log::new();
     for tick in 0..MATCH_TICKS {
         if start.realtime {
-            let deadline = clock + Duration::from_millis(1000 * tick as u64 / TPS as u64);
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            let now = Instant::now();
+            std::thread::sleep(due.saturating_duration_since(now));
+            // Make up for a short delay, but don't race through a long one.
+            due = due.max(now.checked_sub(Duration::from_secs(1)).unwrap_or(now));
         }
         let mut snapshot = tick % 300 == 0;
         for _ in 0..128 {
@@ -331,6 +334,10 @@ pub fn play(
             match msg {
                 WorkerIn::Stop => bail!("match stopped"),
                 WorkerIn::Snapshot => snapshot = true,
+                WorkerIn::Speed { speed: s } => {
+                    speed = s;
+                    due = Instant::now();
+                }
                 WorkerIn::Telegram { seat, .. } | WorkerIn::WantViews { seat, .. } => {
                     if let Some(s) = seats.get_mut(seat as usize) {
                         s.accept(msg);
@@ -338,6 +345,7 @@ pub fn play(
                 }
             }
         }
+        due += Duration::from_secs_f32(1. / (TPS as f32 * speed.clamp(0.1, 100.)));
         if snapshot {
             emit(&WorkerOut::Snapshot {
                 tick,

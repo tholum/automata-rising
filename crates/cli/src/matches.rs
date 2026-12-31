@@ -77,6 +77,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             },
             seats: seats.clone(),
             realtime: false,
+            speed: 1.,
         };
         let mut out = replay
             .map(|file| {

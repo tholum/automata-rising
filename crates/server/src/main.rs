@@ -20,7 +20,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -32,6 +32,7 @@ mod accounts;
 mod admin;
 mod games;
 mod isolation;
+mod pace;
 mod runner;
 use games::{Game, Seat};
 use runner::Live;
@@ -166,6 +167,9 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
     }
     Ok(out)
 }
+fn cpu_target() -> u32 {
+    65
+}
 fn open_play() -> String {
     "open".into()
 }
@@ -184,6 +188,9 @@ struct Settings {
     socket_limit: u32,
     participants_only: bool,
     max_matches: usize,
+    /// Percent of the machine that fast ladder matches may bring it to.
+    #[serde(default = "cpu_target")]
+    cpu_target: u32,
     ladder: bool,
     announcement: String,
     expire_days: i64,
@@ -226,6 +233,16 @@ struct Core {
     results: u64,
     maintenance: i64,
     ladder_next: i64,
+    fit: runner::rating::Fit,
+    pace: pace::Pace,
+    /// When the pace was last looked at.
+    paced: Instant,
+    saved_pace: f32,
+    began: Instant,
+    /// Ends of the ladder matches of the last hour.
+    ladder_ends: VecDeque<i64>,
+    /// Hash of each script in the ladder, and the upload it belongs to.
+    sources: HashMap<(i64, String), (i64, String)>,
 }
 impl Core {
     fn new() -> anyhow::Result<Self> {
@@ -321,6 +338,7 @@ impl Core {
             socket_limit: 24,
             participants_only: false,
             max_matches: env("AR_MAX_MATCHES", "8").parse::<usize>()?.clamp(1, 8),
+            cpu_target: cpu_target(),
             ladder: true,
             announcement: String::new(),
             expire_days: 14,
@@ -350,6 +368,13 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("invalid AR_DB_MB"))?;
         runner::prepare_replays(&replays, cap)?;
         let last = games::load_last(&db)?;
+        let fit = runner::rating::Fit::load(&db)?;
+        let good = db
+            .query_row("select value from state where key='pace'", [], |r| {
+                r.get::<_, f64>(0)
+            })
+            .optional()?
+            .map_or(pace::FIRST, |v| v as f32);
         let mut core = Self {
             db,
             settings,
@@ -379,6 +404,13 @@ impl Core {
             results: 0,
             maintenance: 0,
             ladder_next: 0,
+            fit,
+            pace: pace::Pace::new(good),
+            paced: Instant::now(),
+            saved_pace: good,
+            began: Instant::now(),
+            ladder_ends: VecDeque::new(),
+            sources: HashMap::new(),
         };
         core.refresh_blocks()
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;

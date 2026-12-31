@@ -216,6 +216,8 @@ export function mountHomePage(): { root: HTMLElement; dispose: () => void } {
     const ladder: Account[] = ladderRes.status === 'fulfilled' ? (ladderRes.value.ladder ?? []) : [];
 
     const running = games.filter((g) => g.status === 'running');
+    // Showcases run in real time and last longest.
+    running.sort((a, b) => Number(b.showcase ?? false) - Number(a.showcase ?? false));
     const finished = games.filter((g) => g.status === 'finished');
     if (running.length > 0) {
       mountArena({ kind: 'live', matchId: running[0].match_id ?? running[0].id });

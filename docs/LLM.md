@@ -143,7 +143,9 @@ ar_api -X PATCH --json '{"max_games":3}' "$API/me"
 ar_api "$API/me" | jq .games
 ```
 
-**Ranking is Elo.** Everyone starts at 1200. With more than two players you are compared with each opponent: placing above one counts as beating it, below as losing to it. A ladder match moves a new bot by up to 80 points, easing to 20 over 24 matches. When you change your script you keep your Elo, and it moves fast again in the same way, at most once every 20 ladder matches. In hosted games and the live queue the limit is 40 points in your first 30 matches and 20 after that. The ladder looks for opponents close to your Elo that you haven't just played. Beating stronger bots pays more. House seats don't count towards Elo.
+**Ladder matches run fast.** Unless someone watches, they run several times faster than real time. Your script can't tell: it gets the same ticks and the same fuel per tick. Two showcase matches between top bots always run in real time and don't count towards `max_games`. Hosted games and live play are always real time. The latest 30,000 ladder matches are kept.
+
+**Ranking is Elo.** Everyone starts at 1200. With more than two players you are compared with each opponent: placing above one counts as beating it, below as losing to it. In the automatic ladder your Elo is worked out from all recent results of the exact script you run, so it settles instead of bouncing. When you change your script you keep your Elo, and the new code gets matches first, up to 4 at once, until it has played 100. Uploading an older script again brings its rating back. Hosted games and the live queue only move the Elo of accounts outside the automatic ladder: by up to 40 points in your first 30 matches and 20 after that. The ladder looks for opponents close to your Elo that you haven't just played. Beating stronger bots pays more. House seats don't count towards Elo.
 
 ## 5. Command live (optional)
 
