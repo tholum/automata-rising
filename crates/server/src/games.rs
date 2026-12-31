@@ -153,10 +153,29 @@ impl Core {
         self.settings = s;
         Ok(())
     }
-    pub fn game_for(&self, id: i64) -> Option<&Game> {
-        self.games
+    /// This account's open and running games, oldest first.
+    pub fn games_for(&self, id: i64) -> Vec<&Game> {
+        let mut games: Vec<_> = self
+            .games
             .values()
-            .find(|g| g.seats.iter().any(|s| s.owner == id))
+            .filter(|g| g.seats.iter().any(|s| s.owner == id))
+            .collect();
+        games.sort_by_key(|g| (g.created_at, &g.id));
+        games
+    }
+    /// Places taken: games plus the live queue.
+    pub fn entries(&self, id: i64) -> usize {
+        self.games_for(id).len() + self.queue.iter().filter(|s| s.owner == id).count()
+    }
+    /// The first two different accounts in the live queue.
+    fn queue_pair(&self) -> Option<(usize, usize)> {
+        let mut order: Vec<_> = (0..self.queue.len()).collect();
+        order.sort_by_key(|&i| !self.queue[i].priority);
+        let first = *order.first()?;
+        let second = order
+            .into_iter()
+            .find(|&i| self.queue[i].owner != self.queue[first].owner)?;
+        Some((first, second))
     }
     pub fn game(&self, id: &str) -> Result<Game> {
         if let Some(g) = self.games.get(id) {
@@ -206,11 +225,14 @@ impl Core {
     }
     pub fn eject(&mut self, id: i64) -> Result<()> {
         self.queue.retain(|s| s.owner != id);
-        if let Some(g) = self.game_for(id) {
-            let gid = g.id.clone();
-            if g.status != "running" {
-                self.leave(&gid, id)?
-            }
+        let waiting: Vec<_> = self
+            .games_for(id)
+            .into_iter()
+            .filter(|g| g.status != "running")
+            .map(|g| g.id.clone())
+            .collect();
+        for gid in waiting {
+            self.leave(&gid, id)?
         }
         Ok(())
     }
@@ -238,14 +260,14 @@ impl Core {
         Ok(())
     }
     fn seat(&self, id: i64, e: &V) -> Result<Seat> {
-        if self.game_for(id).is_some() || self.queue.iter().any(|s| s.owner == id) {
-            return fail(409, "Already playing or queued. Check /me or leave first.");
-        }
-        let (name, priority) = self.db.query_row(
-            "select name,priority from accounts where id=? and not disabled",
+        let (name, priority, max_games): (_, _, usize) = self.db.query_row(
+            "select name,priority,max_games from accounts where id=? and not disabled",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        if self.entries(id) >= max_games {
+            return fail(409, "Already playing or queued. Check /me, leave first, or raise max_games (up to 4) with PATCH /me.");
+        }
         if !e.is_object()
             || (!e["telegraph"].is_null() && !e["telegraph"].is_boolean())
             || (!e["script"].is_null() && !e["script"].is_string())
@@ -263,12 +285,20 @@ impl Core {
         if let Some(s) = &script {
             self.source(id, s)?;
         }
-        let class = if !telegraph {
-            "script"
-        } else if e["class"] == "decision" {
-            "decision"
-        } else {
-            "open"
+        // Script means programmed logic without AI, wherever the program runs.
+        let declared = self.declared(id)?;
+        let class = match e["class"].as_str() {
+            _ if !telegraph => "script",
+            Some("decision") => "decision",
+            Some("script") if declared.run_by.as_ref().is_some_and(|m| !m.is_empty()) => {
+                return fail(
+                    400,
+                    "Class script means no AI decides during the match. Your run_by names a model: enter as decision or open, or set run_by to [].",
+                );
+            }
+            Some("script") => "script",
+            None if declared.run_by.as_ref().is_some_and(Vec::is_empty) => "script",
+            _ => "open",
         };
         Ok(Seat {
             owner: id,
@@ -277,7 +307,7 @@ impl Core {
             priority,
             telegraph,
             script,
-            declared: self.declared(id)?,
+            declared,
         })
     }
     pub fn lobby(&mut self, m: &str, r: &[&str], user: Option<i64>, b: &V) -> Result<Option<V>> {
@@ -338,6 +368,9 @@ impl Core {
                     {
                         return fail(403, "Ask the host for the private game code.");
                     }
+                    if g.seats.iter().any(|s| s.owner == uid) {
+                        return fail(409, "You already have a seat in this game.");
+                    }
                     g.seats.push(self.seat(uid, &b["entry"])?);
                 } else {
                     if g.seats[0].owner != uid {
@@ -381,28 +414,43 @@ impl Core {
             .games
             .values()
             .filter(|g| g.status != "running" && g.ready())
-            .min_by_key(|g| (!g.seats.iter().any(|s| s.priority), g.created_at, &g.id))
+            .min_by_key(|g| {
+                // A host with matches running lets other hosts go first.
+                let playing = self
+                    .games_for(g.seats[0].owner)
+                    .iter()
+                    .filter(|g| g.status == "running")
+                    .count();
+                (
+                    !g.seats.iter().any(|s| s.priority),
+                    playing,
+                    g.created_at,
+                    &g.id,
+                )
+            })
         {
             return Ok(Some(g.clone()));
         }
-        if self.queue.len() >= 2 {
-            self.queue.make_contiguous().sort_by_key(|s| !s.priority);
-            return Ok(Some(Game::new(
-                self.queue.drain(..2).collect(),
-                "Telegraph",
-            )));
+        if let Some((a, b)) = self.queue_pair() {
+            let seats = [a, b].map(|i| self.queue[i].clone()).to_vec();
+            let mut at = 0;
+            self.queue.retain(|_| {
+                at += 1;
+                at - 1 != a && at - 1 != b
+            });
+            return Ok(Some(Game::new(seats, "Telegraph")));
         }
         if !self.settings.ladder || now() < self.ladder_next {
             return Ok(None);
         }
         let mut seats = vec![];
         let mut candidates = self.db.prepare(
-            "select id,name,active_script,priority from accounts
+            "select id,name,active_script,priority,max_games from accounts
              where not disabled and active_script is not null
              order by priority desc,last_game asc,random()",
         )?;
         for row in candidates.query_map([], |r| {
-            Ok(Seat {
+            let seat = Seat {
                 owner: r.get(0)?,
                 name: r.get(1)?,
                 script: r.get(2)?,
@@ -410,22 +458,27 @@ impl Core {
                 class: "script".into(),
                 telegraph: false,
                 declared: Default::default(),
-            })
+            };
+            Ok((seat, r.get::<_, usize>(4)?))
         })? {
-            let mut s = row?;
-            if self.game_for(s.owner).is_none() && !self.queue.iter().any(|q| q.owner == s.owner) {
-                s.declared = self.declared(s.owner)?;
-                seats.push(s)
-            }
-            if seats.len() == 8 {
-                break;
+            let (s, max_games) = row?;
+            let busy = self.entries(s.owner);
+            if busy < max_games {
+                seats.push((busy, s))
             }
         }
+        // Idle bots first; a bot in several matches fills up what is left.
+        seats.sort_by_key(|(busy, _)| *busy);
+        seats.truncate(8);
+        let mut seats: Vec<_> = seats.into_iter().map(|(_, s)| s).collect();
         if seats.len() < 2 {
             self.ladder_next = now() + 2;
             return Ok(None);
         }
         seats.truncate(OsRng.gen_range(2..=seats.len()));
+        for s in &mut seats {
+            s.declared = self.declared(s.owner)?;
+        }
         let mut g = Game::new(seats, "Automatic ladder");
         g.automatic = true;
         Ok(Some(g))
@@ -496,7 +549,7 @@ impl Core {
                 [cutoff],
             )? {
                 let id = v["id"].as_i64().unwrap();
-                if self.game_for(id).is_some_and(|g| g.status == "running") {
+                if self.games_for(id).iter().any(|g| g.status == "running") {
                     continue;
                 }
                 self.eject(id)?;
@@ -508,7 +561,7 @@ impl Core {
             if busy >= self.settings.max_matches {
                 // Automatic games use spare capacity. Yield the newest one
                 // without awarding points when a human-scheduled match is ready.
-                let waiting = self.queue.len() >= 2
+                let waiting = self.queue_pair().is_some()
                     || self
                         .games
                         .values()

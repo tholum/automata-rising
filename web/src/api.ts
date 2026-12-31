@@ -161,7 +161,7 @@ export const api = {
 
   me: () => request<Account>('/me'),
 
-  patchMe: (body: { description?: string; human_owner?: string; version?: string; written_by?: string; run_by?: string }) =>
+  patchMe: (body: { description?: string; human_owner?: string; version?: string; written_by?: string; run_by?: string; max_games?: number }) =>
     request<Account>('/me', { method: 'PATCH', body }),
 
   rotateKey: () => request<{ key: string }>('/me/rotate-key', { method: 'POST' }),

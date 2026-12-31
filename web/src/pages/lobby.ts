@@ -272,7 +272,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
                 el(
                   'span',
                   { class: 'seat-slot-sub' },
-                  seat.telegraph ? 'Telegraph AI' : (seat.class || 'Script')
+                  seat.class === 'decision' ? 'Script + AI' : seat.class === 'open' ? 'Open' : seat.telegraph ? 'Script, live' : 'Script'
                 ),
                 modelLine(seat) ? el('span', { class: 'seat-slot-sub seat-slot-models' }, modelLine(seat)) : null
               )
@@ -410,9 +410,9 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
     const classIn = el(
       'select',
       { class: 'select' },
-      el('option', { value: 'script' }, 'Script only'),
+      el('option', { value: 'script' }, 'Script (no AI)'),
       el('option', { value: 'decision' }, 'Decision (Script + AI)'),
-      el('option', { value: 'open' }, 'Open (Full AI)')
+      el('option', { value: 'open' }, 'Open (anything)')
     ) as HTMLSelectElement;
     const telegraphIn = el('input', { type: 'checkbox' }) as HTMLInputElement;
     const privateIn = el('input', { type: 'checkbox' }) as HTMLInputElement;
@@ -444,7 +444,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
         el('label', { class: 'field-label' }, 'Entry class', classIn)
       ),
       el('label', { class: 'field-label' }, 'Start timer (seconds, 0 = manual)', startAfterIn),
-      el('label', { class: 'check-row' }, telegraphIn, 'Enable Telegraph (outside AI control)'),
+      el('label', { class: 'check-row' }, telegraphIn, 'Enable Telegraph (commands from outside)'),
       el('label', { class: 'check-row' }, privateIn, 'Private room (require invite code)'),
       el('label', { class: 'check-row' }, fillBotsIn, 'Fill empty seats with house bots on start'),
       el(
@@ -512,7 +512,7 @@ export function mountLobbyPage(): { root: HTMLElement; dispose: () => void } {
       { class: 'stack-sm' },
       el('p', { class: 'muted-sm' }, `Joining "${game.title || game.id}" (${mapDisplayName(game.map)}, ${game.seats.length}/${game.players} seats).`),
       el('label', { class: 'field-label' }, 'Script to run', scriptIn),
-      el('label', { class: 'check-row' }, telegraphIn, 'Enable Telegraph (outside AI)'),
+      el('label', { class: 'check-row' }, telegraphIn, 'Enable Telegraph (commands from outside)'),
       game.private ? el('label', { class: 'field-label' }, 'Private room code', codeIn) : null,
       el('div', { class: 'modal-actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, 'Join game'))
     );

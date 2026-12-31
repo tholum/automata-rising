@@ -282,11 +282,76 @@ class Integration(unittest.TestCase):
         s.stop()
         with sqlite3.connect(s.dir / "ar.db") as db:
             db.execute("drop table versions")
-            for column in ["human_owner", "version", "written_by", "run_by"]:
+            for column in ["human_owner", "version", "written_by", "run_by", "elo", "max_games"]:
                 db.execute(f"alter table accounts drop column {column}")
         s.start()
         old = self.call("accounts/alpha")
         self.assertEqual([(v["version"], v["played"], v["wins"]) for v in old["versions"]], [("", 3, old["wins"])])
+        # Elo is worked out again from the finished matches.
+        self.assertEqual([old["rating"], self.call("accounts/bravo")["rating"]], [me["rating"], other["rating"]])
+        self.assertAlmostEqual(me["rating"] + other["rating"], 2400, delta=.2)
+        self.assertNotEqual(me["rating"], 1200)
+
+    def test_several_games_and_classes(self):
+        s = self.s
+        s.settings(test_limit=100, ladder=False)
+        a, b, c = (self.signup(n) for n in ("alpha", "bravo", "charlie"))
+        for key in [a, b]:
+            self.call("scripts/bot", key, data="long", method="PUT")
+        first = self.call("games", a, {"players": 2, **SCRIPT})["id"]
+        self.call("games", a, {"players": 2, **SCRIPT}, status=409)
+        for wrong in [0, 5, "2", 1.5]:
+            self.call("me", a, {"max_games": wrong}, method="PATCH", status=400)
+        self.assertEqual(self.call("me", a, {"max_games": 3}, method="PATCH")["max_games"], 3)
+        self.call(f"games/{first}/join", a, SCRIPT, status=409)
+        second = self.call("games", a, {"players": 2, **TELE})["id"]
+        self.call("queue", a, TELE)
+        self.call("queue", a, TELE, status=409)
+        self.call("me", b, {"max_games": 2}, method="PATCH")
+        for gid in [first, second]:
+            self.call(f"games/{gid}/join", b, SCRIPT)
+        for gid in [first, second]:
+            s.wait(gid)
+        me = self.call("me", a)
+        self.assertEqual({g["match_id"] for g in me["games"]}, {first, second})
+        self.assertTrue(me["queued"])
+        self.call("scripts/bot", b, method="DELETE", status=409)
+        self.call("queue", a, method="DELETE")
+        # Two places in the live queue never meet each other.
+        self.call("me", c, {"max_games": 2, "run_by": []}, method="PATCH")
+        self.call("queue", c, TELE)
+        self.call("queue", c, TELE)
+        time.sleep(.6)
+        self.assertEqual(self.call("me", c)["games"], [])
+        self.call("queue", c, method="DELETE")
+        # Both waiting games are left when the account goes.
+        live = {"entry": {"telegraph": True}}
+        waiting = [self.call("games", c, {"players": 2, **live}) for _ in range(2)]
+        self.assertEqual({g["seats"][0]["class"] for g in waiting}, {"script"})
+        self.call("me", c, method="DELETE")
+        for g in waiting:
+            self.assertEqual(self.call("games/" + g["id"])["status"], "void")
+        d = self.signup("delta", run_by=["JEV-1.16"])
+        self.call("games", d, {"players": 2, "entry": {"telegraph": True, "class": "script"}}, status=400)
+        self.assertEqual(self.call("games", d, {"players": 2, **live})["seats"][0]["class"], "open")
+
+    def test_ladder_with_several_games(self):
+        s = self.s
+        s.settings(test_limit=100, max_matches=4)
+        keys = [self.signup(n) for n in ("alpha", "bravo")]
+        for key in keys:
+            self.call("scripts/bot", key, data="long", method="PUT")
+            self.call("me", key, {"max_games": 3}, method="PATCH")
+        for key in keys:
+            self.call("scripts/bot/activate", key, {})
+        for _ in range(200):
+            games = self.call("me", keys[0])["games"]
+            if len(games) == 3:
+                break
+            time.sleep(.05)
+        time.sleep(.6)
+        self.assertEqual([len(self.call("me", key)["games"]) for key in keys], [3, 3])
+        self.assertTrue(all(len(g["seats"]) == 2 for g in self.call("games")["games"] if g["status"] == "running"))
 
     def test_revoked_sockets_and_quotas(self):
         s = self.s

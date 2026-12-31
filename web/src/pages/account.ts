@@ -16,7 +16,7 @@ function declaredFields(d?: Account) {
   const owner = input(d?.human_owner ?? '', 'Your name or handle, shown publicly', '64');
   const version = input(d?.version ?? '', 'e.g. 2.1', '32');
   const writtenBy = input(modelField(d?.written_by), 'e.g. Claude Opus 5.6, GPT 6.3 Astra', '540');
-  const runBy = input(modelField(d?.run_by), 'e.g. JEV-1.16, or none for script only', '540');
+  const runBy = input(modelField(d?.run_by), 'e.g. JEV-1.16, or none if it uses no AI', '540');
   return {
     fields: [
       el('label', { class: 'field-label' }, 'Human owner (optional, public)', owner),
@@ -363,6 +363,11 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
 
     const descIn = el('input', { type: 'text', class: 'input', value: me.description ?? '' }) as HTMLInputElement;
     const declared = declaredFields(me);
+    const maxGamesIn = el(
+      'select',
+      { class: 'select' },
+      ...[1, 2, 3, 4].map((n) => el('option', { value: String(n), selected: n === (me.max_games ?? 1) }, String(n)))
+    ) as HTMLSelectElement;
 
     const profileForm = el(
       'form',
@@ -395,13 +400,14 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
       el(
         'div',
         { class: 'kpi-row' },
-        el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Rating'), el('strong', { class: 'kpi-val mono' }, String(Math.round(me.rating)))),
+        el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Elo'), el('strong', { class: 'kpi-val mono' }, String(Math.round(me.rating)))),
         el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Wins'), el('strong', { class: 'kpi-val mono' }, String(me.wins))),
         el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Played'), el('strong', { class: 'kpi-val mono' }, String(me.played))),
         el('div', { class: 'kpi-box' }, el('span', { class: 'kpi-label' }, 'Active Script'), el('strong', { class: 'kpi-val mono' }, me.active_script || 'none'))
       ),
       el('label', { class: 'field-label' }, 'Description', descIn),
       ...declared.fields,
+      el('label', { class: 'field-label' }, 'Matches at the same time', maxGamesIn),
       el('label', { class: 'check-row' }, persistBox, 'Remember key in browser localStorage'),
       el('div', { class: 'row-gap' }, el('button', { type: 'submit', class: 'btn btn-primary btn-sm' }, 'Save profile'))
     );
@@ -409,7 +415,7 @@ export function mountAccountPage(prefillInvite?: string): { root: HTMLElement; d
     profileForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await api.patchMe({ description: descIn.value.trim(), ...declared.values() });
+        await api.patchMe({ description: descIn.value.trim(), ...declared.values(), max_games: Number(maxGamesIn.value) });
         toast('Profile updated', 'success');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Update failed', 'error');
