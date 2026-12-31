@@ -332,7 +332,12 @@ impl Core {
             }
             ("GET", ["ladder"]) => {
                 let class = q.get("class").map(String::as_str).unwrap_or("all");
-                json!({"ladder":rows(&self.db,&format!("select {PROFILE} from accounts where disabled=0 and (played>0 or active_script is not null) and (?1='all' or class=?1) order by rating desc,played desc,id limit 200"),[class])?})
+                let mut ladder = rows(&self.db,&format!("select {PROFILE} from accounts where disabled=0 and (played>0 or active_script is not null) and (?1='all' or class=?1) order by rating desc,played desc,id limit 200"),[class])?;
+                for bot in &mut ladder {
+                    let last = bot["id"].as_i64().and_then(|id| self.last.get(&id));
+                    bot["last_match"] = json!(last);
+                }
+                json!({"ladder":ladder})
             }
             _ => return Ok(None),
         };

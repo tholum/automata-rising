@@ -361,6 +361,54 @@ class Integration(unittest.TestCase):
         self.assertEqual([len(self.call("me", key)["games"]) for key in keys], [3, 3])
         self.assertTrue(all(len(g["seats"]) == 2 for g in self.call("games")["games"] if g["status"] == "running"))
 
+    def test_live_ladder(self):
+        s = self.s
+        s.settings(test_limit=100, ladder=False)
+        a, b = self.signup("alpha"), self.signup("bravo")
+        self.assertEqual(self.call("ladder/live")["playing"], [])
+        self.assertIsNone(self.call("ladder/live")["next"])
+        for key in (a, b):
+            self.call("scripts/bot", key, data="long", method="PUT")
+            self.call("scripts/bot/activate", key, {})
+        s.settings(ladder=True)
+        for _ in range(100):
+            live = self.call("ladder/live")
+            if live["playing"]:
+                break
+            time.sleep(.05)
+        [game] = live["playing"]
+        self.assertEqual({x["name"] for x in game["seats"]}, {"alpha", "bravo"})
+        self.assertNotIn("owner", game["seats"][0])
+        self.assertEqual(live["next"], {"at": game["started_at"] + 600, "exact": False})
+        s.settings(ladder=False)
+        self.call(f"admin/games/{game['id']}/cancel", body={})
+        # A hosted game counts down once enough bots are in. Private ones stay out.
+        for key in (a, b):
+            self.call("scripts/bot", key, data="ok", method="PUT")
+        hosted = {"players": 2, "fill_with_bots": True, "start_after_s": 60, **SCRIPT}
+        g = self.call("games", a, {**hosted, "private": True})
+        self.assertIsNone(self.call("ladder/live")["next"])
+        self.call(f"games/{g['id']}/start", a, {})
+        time.sleep(.6)
+        self.assertEqual(self.call("ladder/live")["playing"], [])
+        g = self.call("games", b, {**hosted, "fill_with_bots": False})
+        self.assertIsNone(self.call("ladder/live")["next"])
+        for _ in range(100):
+            if self.call("ladder/live")["results"] == 1:
+                break
+            time.sleep(.05)
+        self.assertEqual([x["last_match"] for x in self.call("ladder")["ladder"]], [None, None])
+        self.call(f"games/{g['id']}/join", a, SCRIPT)
+        s.wait(g["id"], "finished")
+        last = {x["name"]: x["last_match"] for x in self.call("ladder")["ladder"]}
+        self.assertEqual({m["match_id"] for m in last.values()}, {g["id"]})
+        self.assertEqual({(m["place"], m["players"]) for m in last.values()}, {(1, 2), (2, 2)})
+        # The results are still there after a restart.
+        s.stop()
+        s.start()
+        again = {x["name"]: x["last_match"] for x in self.call("ladder")["ladder"]}
+        self.assertEqual({n: m["place"] for n, m in again.items()}, {n: m["place"] for n, m in last.items()})
+
     def test_updates_on_a_full_ladder(self):
         s = self.s
         s.settings(test_limit=1000, max_matches=2)

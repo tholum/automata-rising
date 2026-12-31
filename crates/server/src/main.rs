@@ -220,6 +220,10 @@ struct Core {
     waiting: usize,
     /// Who met whom lately in the automatic ladder. Fades with every match.
     met: games::Met,
+    /// The latest public result of each account.
+    last: HashMap<i64, games::LastMatch>,
+    /// Matches finished since the server started. Tells pages when to refresh.
+    results: u64,
     maintenance: i64,
     ladder_next: i64,
 }
@@ -345,6 +349,7 @@ impl Core {
             .checked_mul(1048576)
             .ok_or_else(|| anyhow::anyhow!("invalid AR_DB_MB"))?;
         runner::prepare_replays(&replays, cap)?;
+        let last = games::load_last(&db)?;
         let mut core = Self {
             db,
             settings,
@@ -370,6 +375,8 @@ impl Core {
             tests: 0,
             waiting: 0,
             met: HashMap::new(),
+            last,
+            results: 0,
             maintenance: 0,
             ladder_next: 0,
         };

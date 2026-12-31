@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseReplayJsonl } from './api';
 import { modelDetail, modelField, modelLine, modelList } from './declared';
+import { clock, lastResult, nextMatch } from './pages/ladderLive';
 import { PLAYER_PALETTE } from './palette';
 import { leadingZeroBits, sha256String, solvePowChunk, verifyPow } from './pow';
 import { parseRoute } from './router';
@@ -19,6 +20,18 @@ describe('Declared models', () => {
     expect(modelLine({ written_by: ['A'], run_by: ['B', 'C'] })).toBe('Run by B, C');
     expect(modelLine({})).toBe('');
     expect(modelDetail({ version: '2', written_by: ['A'], run_by: [] })).toBe('Version 2 · Written by: A · Run by: None');
+  });
+});
+
+describe('Live ladder', () => {
+  it('words results and the next match', () => {
+    const last = (place: number, players: number) => lastResult({ match_id: 'm', place, players, ended_at: 0 });
+    expect([last(1, 2), last(1, 6), last(2, 2), last(2, 3), last(3, 6), last(8, 8)]).toEqual(['Won', 'Won', 'Lost', '2nd of 3', '3rd of 6', '8th of 8']);
+    expect(clock(65.9)).toBe('1:05');
+    const next = (at: number, exact: boolean) => nextMatch({ now: 0, results: 0, playing: [], next: { at, exact } }, 100);
+    expect(next(172, true)).toBe('Next match in 1:12');
+    expect(next(172, false)).toBe('Next match in 1:12 or sooner');
+    expect(next(100, false)).toBe('Next match any moment now');
   });
 });
 
