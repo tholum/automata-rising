@@ -22,6 +22,9 @@ pub struct Game {
     pub private: bool,
     #[serde(default)]
     pub automatic: bool,
+    /// A ladder match between top bots that always runs in real time.
+    #[serde(default)]
+    pub showcase: bool,
     title: String,
     host: String,
     players: usize,
@@ -31,9 +34,14 @@ pub struct Game {
     created_at: i64,
     start_at: Option<i64>,
     pub started_at: Option<i64>,
+    #[serde(default)]
+    pub ended_at: Option<i64>,
     pub delay_s: u32,
     pub result: Option<MatchResult>,
 }
+/// About two days of ladder matches, which leaves room for older hosted games
+/// under the size limits of the database and the replays.
+const KEEP_MATCHES: i64 = 30_000;
 pub fn map(name: &str) -> Result<MapKind> {
     if name.is_empty() || name == "random" {
         return Ok(*MapKind::ALL.choose(&mut OsRng).unwrap());
@@ -52,11 +60,13 @@ impl Game {
             seats,
             private: false,
             automatic: false,
+            showcase: false,
             code: None,
             fill_with_bots: false,
             created_at: now(),
             start_at: None,
             started_at: None,
+            ended_at: None,
             delay_s: 0,
             result: None,
             status: "open".into(),
@@ -129,7 +139,9 @@ pub fn load_last(db: &Connection) -> anyhow::Result<HashMap<i64, LastMatch>> {
     for data in stmt.query_map([], |r| r.get::<_, String>(0))? {
         let g: Game = serde_json::from_str(&data?)?;
         let ticks = g.result.as_ref().map_or(0, |r| r.end_tick);
-        let ended_at = g.started_at.unwrap_or(g.created_at) + (ticks / TPS + g.delay_s) as i64;
+        let ended_at = g.ended_at.unwrap_or_else(|| {
+            g.started_at.unwrap_or(g.created_at) + (ticks / TPS + g.delay_s) as i64
+        });
         for (owner, m) in g.last_matches(ended_at) {
             if last.get(&owner).is_none_or(|l| l.ended_at < m.ended_at) {
                 last.insert(owner, m);
@@ -245,9 +257,11 @@ impl Core {
         games.sort_by_key(|g| (g.created_at, &g.id));
         games
     }
-    /// Places taken: games plus the live queue.
+    /// Places taken: games plus the live queue. Showcase matches are the
+    /// server's idea and take minutes, so they don't use up a bot's places.
     pub fn entries(&self, id: i64) -> usize {
-        self.games_for(id).len() + self.queue.iter().filter(|s| s.owner == id).count()
+        self.games_for(id).iter().filter(|g| !g.showcase).count()
+            + self.queue.iter().filter(|s| s.owner == id).count()
     }
     /// The first two different accounts in the live queue.
     fn queue_pair(&self) -> Option<(usize, usize)> {
@@ -283,9 +297,15 @@ impl Core {
     }
     pub fn list_games(&self, user: Option<i64>, admin: bool) -> Result<Vec<V>> {
         let mut games = vec![];
-        let mut stmt = self.db.prepare(
-            "select data from games
-             order by status in ('open','running','queued') desc,rowid desc limit 200",
+        // Hosted games would drown in ladder matches, so they get a share.
+        let mut stmt = self.db.prepare_cached(
+            "select data from games join (
+              select rowid as nr,1 as now from games where status in ('open','running','queued')
+              union select * from (select rowid,0 from games where status='finished'
+               and json_extract(data,'$.automatic') is not 1 order by rowid desc limit 60)
+              union select * from (select rowid,0 from games
+               where status not in ('open','running','queued') order by rowid desc limit 200)
+             ) on nr=games.rowid order by now desc,nr desc limit 260",
         )?;
         for data in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let g: Game = serde_json::from_str(&data?).map_err(|_| missing())?;
@@ -318,9 +338,10 @@ impl Core {
             playing
                 .iter()
                 .filter(|g| g.automatic)
-                .filter_map(|g| g.started_at)
-                .min()
-                .map(|at| (at + (MATCH_TICKS / TPS) as i64, false))
+                .filter_map(|g| self.live.get(&g.id))
+                .map(|l| MATCH_TICKS.saturating_sub(l.tick()) as f32 / (TPS as f32 * l.speed))
+                .min_by(f32::total_cmp)
+                .map(|left| (now() + left.ceil() as i64, false))
         } else {
             None
         };
@@ -328,7 +349,16 @@ impl Core {
         Ok(json!({
             "now":now(),
             "results":self.results,
-            "playing":playing.iter().map(|g|self.public_game(g,user)).collect::<Vec<_>>(),
+            "speed":self.pace.speed,
+            "per_hour":self.ladder_per_hour(),
+            "playing":playing.iter().map(|g|{
+                let mut v=self.public_game(g,user);
+                if let Some(l)=self.live.get(&g.id){
+                    v["tick"]=json!(l.tick());
+                    v["speed"]=json!(l.speed);
+                }
+                v
+            }).collect::<Vec<_>>(),
             "next":next.map(|(at,exact)|json!({"at":at,"exact":exact})),
         }))
     }
@@ -570,9 +600,10 @@ impl Core {
             return Ok(None);
         }
         let mut seats = vec![];
+        let mut all = vec![];
         let mut candidates = self.db.prepare(
-            "select id,name,active_script,priority,max_games,elo from accounts
-             where not disabled and active_script is not null
+            "select id,name,active_script,priority,max_games,elo,updated_at from accounts
+             join scripts on owner=id and slot=active_script where not disabled
              order by priority desc,last_game asc,random()",
         )?;
         for row in candidates.query_map([], |r| {
@@ -586,16 +617,51 @@ impl Core {
                 telegraph: false,
                 declared: Default::default(),
             };
-            Ok((seat, r.get::<_, usize>(4)?, r.get::<_, f64>(5)?))
+            Ok((
+                seat,
+                r.get::<_, usize>(4)?,
+                r.get::<_, f64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
         })? {
-            let (s, max_games, elo) = row?;
+            let (s, max_games, elo, updated) = row?;
+            all.push((elo, s.clone()));
+            let slot = (s.owner, s.script.clone().unwrap_or_default());
+            let source = match self.sources.get(&slot) {
+                Some((at, source)) if *at == updated => source.clone(),
+                _ => {
+                    let source = hash(&self.source(slot.0, &slot.1)?);
+                    self.sources.insert(slot, (updated, source.clone()));
+                    source
+                }
+            };
+            let running = self
+                .games_for(s.owner)
+                .iter()
+                .filter(|g| {
+                    g.automatic && g.seats.iter().any(|x| x.source.as_ref() == Some(&source))
+                })
+                .count();
+            // New code gets matches first, and several at once, until its
+            // rating is dependable.
+            let settling =
+                self.fit.matches(s.owner, &source) + (running as u32) < runner::rating::SETTLE;
             let busy = self.entries(s.owner);
-            if busy < max_games {
-                seats.push((busy, elo, s))
+            let places = if settling {
+                max_games.max(accounts::MAX_GAMES as usize)
+            } else {
+                max_games
+            };
+            if busy < places {
+                seats.push(((!settling, busy), elo, s))
             }
         }
+        drop(candidates);
+        if let Some(g) = self.showcase(all)? {
+            return Ok(Some(g));
+        }
         // Idle bots first; a bot in several matches fills up what is left.
-        seats.sort_by_key(|(busy, ..)| *busy);
+        seats.sort_by_key(|(order, ..)| *order);
         if seats.len() < 2 {
             self.ladder_next = now() + 2;
             return Ok(None);
@@ -613,6 +679,116 @@ impl Core {
         let mut g = Game::new(seats, "Automatic ladder");
         g.automatic = true;
         Ok(Some(g))
+    }
+    /// A match between top bots to watch in real time, if one is due.
+    fn showcase(&mut self, mut bots: Vec<(f64, Seat)>) -> Result<Option<Game>> {
+        let shown: Vec<_> = self
+            .games
+            .values()
+            .filter(|g| g.showcase && self.live.get(&g.id).is_some_and(|l| !l.done))
+            .collect();
+        // Two of the usual eight matches. A small server keeps to the ladder.
+        if shown.len() >= self.settings.max_matches / 4 {
+            return Ok(None);
+        }
+        bots.sort_by(|a, b| b.0.total_cmp(&a.0));
+        bots.truncate(8);
+        bots.retain(|(_, s)| {
+            !shown
+                .iter()
+                .any(|g| g.seats.iter().any(|x| x.owner == s.owner))
+        });
+        if bots.len() < 2 {
+            return Ok(None);
+        }
+        let n = OsRng.gen_range(2..=bots.len().min(4));
+        let mut seats: Vec<_> = bots
+            .choose_multiple(&mut OsRng, n)
+            .map(|(_, s)| s.clone())
+            .collect();
+        remember(&mut self.met, &seats);
+        for s in &mut seats {
+            s.declared = self.declared(s.owner)?;
+        }
+        let mut g = Game::new(seats, "Ladder showcase");
+        g.automatic = true;
+        g.showcase = true;
+        Ok(Some(g))
+    }
+    /// Unwatched ladder matches run as fast as the machine allows. All others
+    /// run in real time.
+    fn set_paces(&mut self) {
+        let seconds = self.paced.elapsed().as_secs_f32();
+        let check = (seconds >= 1.).then_some(seconds);
+        let speed = self.pace.speed;
+        let (mut fast, mut played, mut asked) = (0, 0., 0.);
+        for g in self.games.values().filter(|g| g.automatic) {
+            let Some(l) = self.live.get_mut(&g.id).filter(|l| !l.done) else {
+                continue;
+            };
+            let quick = !g.showcase && !l.watched();
+            let ticks = l.set_pace(if quick { speed } else { 1. }, check);
+            if quick {
+                fast += 1;
+                if let Some((p, a)) = ticks {
+                    played += p;
+                    asked += a;
+                }
+            }
+        }
+        if check.is_some() {
+            self.paced = Instant::now();
+            if let Some(cpu) = pace::cpu() {
+                let target = self.settings.cpu_target as f32 / 100.;
+                let at = self.began.elapsed().as_secs_f64();
+                self.pace.tick(at, cpu, target, fast, (played, asked));
+            }
+        }
+    }
+    fn ladder_per_hour(&self) -> u64 {
+        let ends = self.ladder_ends.iter().filter(|t| **t > now() - 3600);
+        // Shortly after a start, go by what happened so far.
+        ends.count() as u64 * 3600 / self.began.elapsed().as_secs().clamp(60, 3600)
+    }
+    pub fn pace_status(&self) -> V {
+        let fast = self.live.values().filter(|l| !l.done && l.speed > 1.);
+        json!({
+            "speed":self.pace.speed,
+            "cpu":(self.pace.cpu*100.).round(),
+            "target":self.settings.cpu_target,
+            "kept":(self.pace.kept()*100.).round(),
+            "fast":fast.count(),
+            "per_hour":self.ladder_per_hour(),
+        })
+    }
+    /// Only the latest ladder matches stay. The totals of the bots are kept.
+    fn forget_old_matches(&mut self, keep: i64) -> Result<()> {
+        let old: Vec<(i64, String)> = {
+            let over: i64 = self.db.query_row(
+                "select count(*) from games where json_extract(data,'$.automatic')=1",
+                [],
+                |r| r.get(0),
+            )?;
+            if over <= keep {
+                return Ok(());
+            }
+            let mut stmt = self.db.prepare(
+                "select rowid,id from games where json_extract(data,'$.automatic')=1
+                 and status in ('finished','void') order by rowid limit ?",
+            )?;
+            let old = stmt.query_map([(over - keep).min(500)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            old.collect::<std::result::Result<_, _>>()?
+        };
+        let tx = self.db.transaction()?;
+        for (row, id) in &old {
+            tx.execute("delete from history where game=?", [id])?;
+            tx.execute("delete from games where rowid=?", [row])?;
+        }
+        tx.commit()?;
+        for (_, id) in &old {
+            let _ = std::fs::remove_file(self.replays.join(format!("{id}.gz")));
+        }
+        Ok(())
     }
     fn start(&mut self, app: &App, mut g: Game) -> Result<()> {
         if g.fill_with_bots {
@@ -663,6 +839,11 @@ impl Core {
             },
             match_id: g.id.clone(),
             realtime: true,
+            speed: if g.automatic && !g.showcase {
+                self.pace.speed
+            } else {
+                1.
+            },
             seats,
         };
         self.save_game(g.clone())?;
@@ -670,12 +851,23 @@ impl Core {
         Ok(())
     }
     fn schedule(&mut self, app: &App) -> Result<()> {
+        self.set_paces();
         if self.maintenance <= now() {
             self.maintenance = now() + 30;
             self.rates
                 .retain(|_, r| r.minute >= now() / 60 - 1 || r.sockets > 0);
             self.sessions.retain(|_, (_, u)| *u > now());
             self.challenges.retain(|_, (_, u)| *u > now());
+            self.ladder_ends.retain(|t| *t > now() - 3600);
+            self.forget_old_matches(KEEP_MATCHES)?;
+            let good = self.pace.good;
+            if (good / self.saved_pace - 1.).abs() > 0.05 {
+                self.db.execute(
+                    "insert or replace into state values('pace',?)",
+                    [good as f64],
+                )?;
+                self.saved_pace = good;
+            }
             let cutoff = now() - self.settings.expire_days * 86400;
             for v in rows(
                 &self.db,
@@ -707,7 +899,10 @@ impl Core {
                     .games
                     .values()
                     .filter(|g| g.automatic && self.live.get(&g.id).is_some_and(|l| !l.done))
-                    .max_by_key(|g| g.started_at)
+                    .max_by_key(|g| {
+                        let watched = self.live.get(&g.id).is_some_and(Live::watched);
+                        (!g.showcase && !watched, g.started_at)
+                    })
                     .map(|g| g.id.clone())
                 else {
                     break;

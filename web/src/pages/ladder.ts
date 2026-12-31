@@ -298,7 +298,7 @@ export function mountLadderPage(): { root: HTMLElement; dispose: () => void } {
                 navLink(`/players/${encodeURIComponent(a.name)}`, a.name, 'table-link'),
                 a.version ? el('span', { class: 'muted-xs mono', title: 'Bot version' }, a.version) : null,
                 a.settling
-                  ? el('span', { class: 'badge badge-muted', title: 'New or changed code: its Elo still moves fast' }, 'Settling')
+                  ? el('span', { class: 'badge badge-muted', title: 'New or changed code: fewer than 100 matches, so its Elo can still move a lot' }, 'Settling')
                   : null
               )
             ),

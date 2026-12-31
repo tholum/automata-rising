@@ -354,11 +354,14 @@ class Integration(unittest.TestCase):
             self.call("scripts/bot/activate", key, {})
         for _ in range(200):
             games = self.call("me", keys[0])["games"]
-            if len(games) == 3:
+            if len(games) == 4:
                 break
             time.sleep(.05)
         time.sleep(.6)
-        self.assertEqual([len(self.call("me", key)["games"]) for key in keys], [3, 3])
+        # New code gets as many as an account may ask for. A showcase is on top.
+        self.assertEqual([len(self.call("me", key)["games"]) for key in keys], [4, 4])
+        shown = [g["showcase"] for g in self.call("games")["games"] if g["status"] == "running"]
+        self.assertEqual(sorted(shown), [False, False, False, True])
         self.assertTrue(all(len(g["seats"]) == 2 for g in self.call("games")["games"] if g["status"] == "running"))
 
     def test_live_ladder(self):
@@ -376,12 +379,37 @@ class Integration(unittest.TestCase):
             if live["playing"]:
                 break
             time.sleep(.05)
-        [game] = live["playing"]
-        self.assertEqual({x["name"] for x in game["seats"]}, {"alpha", "bravo"})
-        self.assertNotIn("owner", game["seats"][0])
-        self.assertEqual(live["next"], {"at": game["started_at"] + 600, "exact": False})
+        time.sleep(.6)
+        live = self.call("ladder/live")
+        for game in live["playing"]:
+            self.assertEqual({x["name"] for x in game["seats"]}, {"alpha", "bravo"})
+            self.assertNotIn("owner", game["seats"][0])
+        [showcase] = [g for g in live["playing"] if g["showcase"]]
+        self.assertEqual(showcase["speed"], 1)
+        fast = [g for g in live["playing"] if not g["showcase"]]
+        self.assertEqual(len(fast), 4)
+        self.assertGreaterEqual(live["speed"], 1)
+        self.assertFalse(live["next"]["exact"])
+        self.assertLess(live["next"]["at"], live["now"] + 600)
+        # Someone watches: that match runs in real time until they leave.
+        if live["speed"] > 1:
+            def speed():
+                return {g["id"]: g["speed"] for g in self.call("ladder/live")["playing"]}[fast[0]["id"]]
+            self.assertGreater(speed(), 1)
+            ws = s.socket(fast[0]["id"])
+            self.assertEqual(json.loads(ws.recv())["type"], "hello")
+            time.sleep(.6)
+            self.assertEqual(speed(), 1)
+            ws.close()
+            time.sleep(.6)
+            self.assertGreater(speed(), 1)
+        pace = self.call("admin/overview")["pace"]
+        self.assertEqual(pace["target"], 65)
+        self.call("admin/settings", body={"cpu_target": 95}, method="PUT", status=400)
+        self.assertEqual(s.settings(cpu_target=50)["cpu_target"], 50)
         s.settings(ladder=False)
-        self.call(f"admin/games/{game['id']}/cancel", body={})
+        for game in self.call("ladder/live")["playing"]:
+            self.call(f"admin/games/{game['id']}/cancel", body={})
         # A hosted game counts down once enough bots are in. Private ones stay out.
         for key in (a, b):
             self.call("scripts/bot", key, data="ok", method="PUT")
@@ -438,34 +466,74 @@ class Integration(unittest.TestCase):
         # The ladder keeps both workers busy, and still lets every upload in.
         for i in range(6):
             self.call("scripts/bot", keys[0], data=f"new {i}", method="PUT")
-        # New code on a settled bot starts over, whatever its version says.
-        for key in keys:
-            self.call("ladder/leave", key, {})
-        until(lambda: all(g["status"] != "running" for g in self.call("games")["games"]))
-        with sqlite3.connect(s.dir / "ar.db") as db:
-            db.execute("update accounts set settled=300,rated_source=?", [old])
-        for key in keys:
-            self.call("scripts/bot/activate", key, {})
+        # New code starts with the Elo of the old, and its matches from zero.
         new = hashlib.sha256(b"new 5").hexdigest()
         until(lambda: row("alpha")[1] == new)
-        self.assertLess(row("alpha")[0], 20)
-        # The others kept their code, so they stay settled.
-        self.assertGreaterEqual(row("bravo")[0], 300)
-        self.assertFalse(self.call("accounts/bravo")["settling"])
-        # An older database: Elo stays, and bots with many matches are settled.
+        self.assertGreater(row("bravo")[0], row("alpha")[0])
         for key in keys:
             self.call("ladder/leave", key, {})
         until(lambda: all(g["status"] != "running" for g in self.call("games")["games"]))
-        elo = row("alpha")[2]
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            starts = db.execute("select source,spread from ratings join accounts on id=owner where name='alpha'").fetchall()
+        self.assertEqual(dict(starts)[old], 150)
+        self.assertEqual(dict(starts)[new], 80)
+        # Ratings are worked out from the stored matches, so a restart keeps them.
+        before = {n: row(n) for n in ("alpha", "bravo", "charlie", "delta")}
+        s.stop()
+        s.start()
+        self.assertEqual({n: row(n) for n in before}, before)
+        # An older database gets its ratings from those matches too.
+        for key in keys:
+            self.call("scripts/bot/activate", key, {})
         s.stop()
         with sqlite3.connect(s.dir / "ar.db") as db:
-            db.execute("update accounts set played=50")
-            for column in ["settled", "rated_source"]:
-                db.execute(f"alter table accounts drop column {column}")
+            db.execute("drop table ratings")
+            db.execute("update accounts set elo=5")
         s.start()
-        self.assertEqual(row("alpha"), (50, None, elo))
+        for name, was in before.items():
+            self.assertAlmostEqual(row(name)[2], was[2], delta=60)
+        # Hosted games don't move a bot that is rated in the ladder.
+        s.settings(ladder=False)
+        until(lambda: all(g["status"] != "running" for g in self.call("games")["games"]))
+        was = {n: row(n)[2] for n in before}
+        gid = self.call("games", keys[0], {"players": 2, **SCRIPT})["id"]
+        self.call(f"games/{gid}/join", keys[1], SCRIPT)
+        s.wait(gid, "finished")
+        self.assertEqual({n: row(n)[2] for n in before}, was)
         # Bots outside the automatic ladder have nothing to settle.
         self.assertFalse(self.call("me", self.signup("live"))["settling"])
+
+    def test_old_ladder_matches_are_forgotten(self):
+        s = self.s
+        s.settings(test_limit=100, ladder=False)
+        a, b = self.signup("alpha"), self.signup("bravo")
+        for key in (a, b):
+            self.call("scripts/bot", key, data="ok", method="PUT")
+        hosted = self.call("games", a, {"players": 2, **SCRIPT})["id"]
+        self.call(f"games/{hosted}/join", b, SCRIPT)
+        s.wait(hosted, "finished")
+        s.stop()
+        ladder = lambda db: db.execute("select count(*) from games where data->>'$.automatic'=1").fetchone()[0]
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            db.execute("""insert into games with recursive n(i) as (select 1 union all select i+1 from n where i<30300)
+                select printf('%020x',i),'finished',json_set(data,'$.automatic',json('true'),'$.id',printf('%020x',i))
+                from n,games where id=?""", [hosted])
+            db.execute("insert into history select owner,g.id,'[]' from games g,history h where g.id<>h.game")
+            self.assertEqual(ladder(db), 30300)
+        oldest = s.dir / "replays" / f"{1:020x}.gz"
+        oldest.touch()
+        s.start()
+        time.sleep(1)
+        with sqlite3.connect(s.dir / "ar.db") as db:
+            self.assertEqual(ladder(db), 30000)
+            self.assertEqual(db.execute("select count(*) from history").fetchone()[0], 60002)
+        self.assertFalse(oldest.exists())
+        # Hosted games stay, and are still listed.
+        start = time.monotonic()
+        games = self.call("games")["games"]
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertIn(hosted, [g["id"] for g in games])
+        self.assertEqual(self.call("games/" + hosted)["status"], "finished")
 
     def test_revoked_sockets_and_quotas(self):
         s = self.s

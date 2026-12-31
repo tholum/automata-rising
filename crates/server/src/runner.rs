@@ -14,6 +14,10 @@ type Stream = broadcast::Sender<Arc<String>>;
 pub struct Live {
     pub abort: tokio::task::AbortHandle,
     pub done: bool,
+    /// What the worker was last told.
+    pub speed: f32,
+    /// Where the match was when its pace was last checked at this speed.
+    paced_tick: Option<u32>,
     input: mpsc::Sender<WorkerIn>,
     views: Vec<watch::Sender<V>>,
     used: Vec<usize>,
@@ -28,6 +32,31 @@ pub struct Live {
 impl Live {
     pub fn broadcast_started(&self) -> bool {
         self.sim.is_some()
+    }
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+    pub fn watched(&self) -> bool {
+        self.stream.receiver_count() > 0
+    }
+    /// Change the pace. Returns ticks played and ticks asked for in the last
+    /// `seconds`, once there is something to compare.
+    pub fn set_pace(&mut self, speed: f32, seconds: Option<f32>) -> Option<(f32, f32)> {
+        if (self.speed - speed).abs() > 0.01 {
+            // Try again soon if the queue is full.
+            if self.input.try_send(WorkerIn::Speed { speed }).is_ok() {
+                self.speed = speed;
+            }
+            self.paced_tick = None;
+            return None;
+        }
+        // Loading the scripts takes a moment, so only count from the first ticks.
+        let seconds = seconds.filter(|_| self.tick > 0)?;
+        let before = self.paced_tick.replace(self.tick)?;
+        Some((
+            (self.tick - before) as f32,
+            seconds * TPS as f32 * self.speed,
+        ))
     }
     fn publish(&mut self, event: WorkerOut) {
         let msg = match event {
@@ -73,13 +102,17 @@ impl Core {
             dir: self.replays.clone(),
             delay: Duration::from_secs(g.delay_s.into()),
             cap: self.cap,
+            automatic: g.automatic && !g.showcase,
         };
+        let speed = job.start.speed;
         let abort = tokio::spawn(job.run(rx)).abort_handle();
         self.live.insert(
             g.id,
             Live {
                 abort,
                 done: false,
+                speed,
+                paced_tick: None,
                 input,
                 views: (0..n).map(|_| watch::channel(V::Null).0).collect(),
                 used: vec![0; n],
@@ -101,9 +134,10 @@ impl Core {
         let l = self.live.get_mut(id).ok_or_else(missing)?;
         g.result = Some(result.clone());
         g.status = "finished".into();
+        g.ended_at = Some(now());
         let tx = self.db.transaction()?;
         g.save(&tx)?;
-        rating::update(&tx, &g, result)?;
+        rating::update(&tx, &mut self.fit, &g, result)?;
         for (i, s) in g.seats.iter().enumerate().filter(|(_, s)| s.owner != 0) {
             let won = result.winner as usize == i;
             let d = &s.declared;
@@ -133,6 +167,9 @@ impl Core {
         tx.commit()?;
         self.last.extend(g.last_matches(now()));
         self.results += 1;
+        if g.automatic {
+            self.ladder_ends.push_back(now());
+        }
         l.publish(end);
         self.games.remove(id);
         self.live.remove(id);
@@ -243,13 +280,13 @@ pub fn prepare_replays(dir: &Path, cap: u64) -> anyhow::Result<()> {
     }
     trim(dir, cap)
 }
-fn trim(dir: &Path, cap: u64) -> anyhow::Result<()> {
+pub fn trim(dir: &Path, cap: u64) -> anyhow::Result<()> {
     let mut files = vec![];
     let mut total = 0;
     for file in fs::read_dir(dir)? {
         let f = file?;
         if is_replay(&f.path(), "gz") {
-            let meta = f.metadata()?;
+            let Ok(meta) = f.metadata() else { continue };
             total += meta.len();
             files.push((meta.modified()?, f.path(), meta.len()));
         }
@@ -259,7 +296,8 @@ fn trim(dir: &Path, cap: u64) -> anyhow::Result<()> {
         if total <= cap {
             break;
         }
-        fs::remove_file(p)?;
+        // Another trim or the clean-up of old matches may have been first.
+        let _ = fs::remove_file(p);
         total -= n
     }
     Ok(())
@@ -272,6 +310,8 @@ struct Job {
     dir: PathBuf,
     delay: Duration,
     cap: u64,
+    /// Runs faster than real time whenever nobody watches.
+    automatic: bool,
 }
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -311,6 +351,17 @@ impl Job {
             }
         }
         tokio::time::sleep_until(until).await;
+        // Looking at every stored replay takes a while with many of them, so
+        // don't do it after each match, nor while holding the lock.
+        static ENDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if ENDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 50 == 0 {
+            let (dir, cap) = (self.dir.clone(), self.cap);
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = trim(&dir, cap) {
+                    eprintln!("could not trim replays: {e}")
+                }
+            });
+        }
         let mut c = self.app.lock().unwrap();
         if !c.live.contains_key(id) {
             return;
@@ -318,11 +369,7 @@ impl Job {
         match outcome {
             Ok(Ok(end)) => {
                 let path = self.dir.join(format!("{id}.gz"));
-                if fs::rename(&tmp.0, path)
-                    .and_then(|_| trim(&self.dir, self.cap).map_err(std::io::Error::other))
-                    .is_ok()
-                    && c.finish(id, end).is_ok()
-                {
+                if fs::rename(&tmp.0, path).is_ok() && c.finish(id, end).is_ok() {
                     return;
                 }
                 eprintln!("could not finalize match {id}")
@@ -339,6 +386,10 @@ impl Job {
         pending: &mut VecDeque<(tokio::time::Instant, WorkerOut)>,
     ) -> anyhow::Result<WorkerOut> {
         let mut child = isolation::spawn(&self.worker, false)?;
+        // Give way to matches that people play or watch, and to web requests.
+        if let Some(pid) = child.id().filter(|_| self.automatic) {
+            isolation::yield_cpu(pid);
+        }
         let mut stdin = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut replay = GzEncoder::new(fs::File::create(tmp)?, Compression::fast());
@@ -502,6 +553,7 @@ pub async fn check_worker(worker: &Path) -> anyhow::Result<()> {
     let start = WorkerStart {
         match_id: "health".into(),
         realtime: false,
+        speed: 1.,
         config: MatchConfig {
             rules: RULES_VERSION,
             seed: 1,
@@ -589,6 +641,7 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             },
             seats,
             realtime: false,
+            speed: 1.,
         })
     };
     // One test at a time. Others wait in line for a while before they are told to come back.

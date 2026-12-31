@@ -86,6 +86,7 @@ fn main() {
         tick: 0,
         sim: "ZmFrZQ==".into(),
     });
+    let mut speed = start.speed;
     let mut levels = vec![ViewLevel::Brief; n as usize];
     let mut bodies = vec!["fog".to_owned(); n as usize];
     let ticks = if start
@@ -105,6 +106,7 @@ fn main() {
                 WorkerIn::Telegram { seat, memo, .. } => {
                     bodies[seat as usize] = memo.unwrap_or_default()
                 }
+                WorkerIn::Speed { speed: s } => speed = s,
                 _ => (),
             }
         }
@@ -135,7 +137,7 @@ fn main() {
             load: None,
         }));
         if start.realtime {
-            std::thread::sleep(std::time::Duration::from_millis(100))
+            std::thread::sleep(std::time::Duration::from_secs_f32(0.1 / speed))
         }
     }
     emit(WorkerOut::End {

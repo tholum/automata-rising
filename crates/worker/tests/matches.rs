@@ -12,6 +12,7 @@ fn start(script: &str) -> WorkerStart {
             seed: 3,
         },
         realtime: false,
+        speed: 1.,
         seats: [script, "function think(g){if(g.tick===60)g.resign()}"]
             .into_iter()
             .map(|s| SeatSetup {
@@ -323,4 +324,39 @@ fn starter_in_crowded_eight_player_view() {
         "60 own, {} visible enemies: peak {peak} fuel",
         v.enemy_units.len()
     );
+}
+
+#[test]
+fn speed_changes_the_clock_but_not_the_match() {
+    let script = "function think(g){if(!g.tick)g.units()[0].move([Math.random(),4]);}";
+    let run = |realtime, speed, change: Option<f32>| {
+        let mut s = start(script);
+        s.realtime = realtime;
+        s.speed = speed;
+        let mut change = change.map(|speed| WorkerIn::Speed { speed });
+        let mut hash = String::new();
+        let mut began = None;
+        play(
+            &s,
+            || change.take(),
+            |msg| {
+                match msg {
+                    WorkerOut::Ready => began = Some(std::time::Instant::now()),
+                    WorkerOut::End { final_hash, .. } => hash = final_hash.clone(),
+                    _ => (),
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        (hash, began.unwrap().elapsed().as_secs_f32())
+    };
+    let (flat_out, _) = run(false, 1., None);
+    // 62 ticks take 6.1 s at normal speed.
+    let (hash, fast) = run(true, 10., None);
+    assert_eq!(hash, flat_out);
+    assert!((0.55..3.).contains(&fast), "{fast}");
+    let (hash, slowed) = run(true, 20., Some(4.));
+    assert_eq!(hash, flat_out);
+    assert!((1.4..4.).contains(&slowed), "{slowed}");
 }

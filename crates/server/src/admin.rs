@@ -237,6 +237,7 @@ impl Core {
                     |r| r.get::<_, i64>(0)
                 )?);
                 v["participants_only"] = json!(self.settings.participants_only);
+                v["pace"] = self.pace_status();
                 for k in ["accounts", "addresses", "blocks"] {
                     v[k] =
                         json!(self
@@ -257,6 +258,7 @@ impl Core {
                 if !matches!(s.play.as_str(), "open" | "invited")
                     || !matches!(s.signup_mode.as_str(), "open" | "pow" | "invite" | "closed")
                     || !(1..=8).contains(&s.max_matches)
+                    || !(20..=90).contains(&s.cpu_target)
                     || !(1..=3650).contains(&s.expire_days)
                     || s.announcement.len() > 2048
                     || s.pow_threshold == 0
@@ -265,7 +267,7 @@ impl Core {
                 {
                     return fail(
                         400,
-                        "Use valid signup settings, positive limits and 1 to 8 matches.",
+                        "Use valid signup settings, positive limits, 1 to 8 matches and a CPU target of 20 to 90.",
                     );
                 }
                 self.change_settings(s)?;

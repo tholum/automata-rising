@@ -239,12 +239,22 @@ export interface LastMatch {
   ended_at: number;
 }
 
+/** A running match with how far it is. */
+export interface LiveGame extends Game {
+  tick?: number;
+  speed?: number;
+}
+
 export interface LadderLive {
   /** Server time in seconds. */
   now: number;
   /** Changes whenever a match finishes. */
   results: number;
-  playing: Game[];
+  /** Pace of ladder matches that nobody watches. 1 is real time. */
+  speed?: number;
+  /** Ladder matches finished per hour. */
+  per_hour?: number;
+  playing: LiveGame[];
   /** Exact for a hosted game with a set time. Otherwise the latest it can be. */
   next: { at: number; exact: boolean } | null;
 }
@@ -332,6 +342,8 @@ export interface Game {
   map: string;
   status: 'open' | 'queued' | 'running' | 'finished' | 'void';
   seats: GameSeat[];
+  /** A ladder match between top bots that always runs in real time. */
+  showcase?: boolean;
   match_id?: string | null;
   private?: boolean;
   code?: string | null;
@@ -380,6 +392,8 @@ export interface AdminSettings {
   socket_limit: number;
   participants_only: boolean;
   max_matches: number;
+  /** Percent of the machine that fast ladder matches may bring it to. */
+  cpu_target?: number;
   ladder: boolean;
   announcement: string;
   expire_days: number;
@@ -411,6 +425,7 @@ export interface AdminOverview {
   signup_series?: SignupBucket[];
   signups_chart?: SignupBucket[];
   settings?: Partial<AdminSettings>;
+  pace?: { speed: number; cpu: number; target: number; kept: number; fast: number; per_hour: number };
 }
 
 export interface AdminInvite {

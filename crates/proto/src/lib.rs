@@ -261,7 +261,11 @@ pub struct WorkerStart {
     /// one per seat
     pub seats: Vec<SeatSetup>,
     pub realtime: bool,
+    /// Multiplies the pace of a `realtime` match. See `WorkerIn::Speed`.
+    #[serde(default = "normal_speed")]
+    pub speed: f32,
 }
+fn normal_speed() -> f32 { 1. }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SeatSetup {
@@ -305,6 +309,9 @@ pub enum WorkerIn {
     Telegram { seat: u8, orders: Vec<TeleOrder>, memo: Option<String>, say: Option<String> },
     WantViews { seat: u8, level: ViewLevel },
     Snapshot,
+    /// Pace of a `realtime` match from now on. 1 is ten ticks per second.
+    /// It never changes what happens in the match.
+    Speed { speed: f32 },
     Stop,
 }
 
