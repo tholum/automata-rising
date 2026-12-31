@@ -142,7 +142,12 @@ fn rows(db: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<V
                 Integer(v)
                     if matches!(
                         *k,
-                        "invited" | "priority" | "disabled" | "active" | "participating"
+                        "invited"
+                            | "priority"
+                            | "disabled"
+                            | "active"
+                            | "participating"
+                            | "settling"
                     ) =>
                 {
                     json!(v != 0)
@@ -211,6 +216,10 @@ struct Core {
     cap: u64,
     db_cap: i64,
     tests: usize,
+    /// Script checks and lab tests waiting for a free worker.
+    waiting: usize,
+    /// Who met whom lately in the automatic ladder. Fades with every match.
+    met: games::Met,
     maintenance: i64,
     ladder_next: i64,
 }
@@ -285,6 +294,17 @@ impl Core {
             )?;
             tx.commit()?;
         }
+        if !has("settled")? {
+            // Ladder matches since the rating last had reason to move fast, and
+            // the script it belongs to.
+            db.execute_batch(
+                "begin;
+                 alter table accounts add column settled integer not null default 0;
+                 alter table accounts add column rated_source text;
+                 update accounts set settled=played;
+                 commit;",
+            )?;
+        }
         let mut settings = Settings {
             play: open_play(),
             signup_mode: "open".into(),
@@ -348,6 +368,8 @@ impl Core {
             cap,
             db_cap,
             tests: 0,
+            waiting: 0,
+            met: HashMap::new(),
             maintenance: 0,
             ladder_next: 0,
         };

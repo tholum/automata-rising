@@ -7,6 +7,9 @@ pub struct Seat {
     pub class: String,
     pub telegraph: bool,
     script: Option<String>,
+    /// Hash of the script this match runs. Never shown.
+    #[serde(default)]
+    pub source: Option<String>,
     pub priority: bool,
     #[serde(flatten)]
     pub declared: accounts::Declared,
@@ -18,7 +21,7 @@ pub struct Game {
     pub seats: Vec<Seat>,
     pub private: bool,
     #[serde(default)]
-    automatic: bool,
+    pub automatic: bool,
     title: String,
     host: String,
     players: usize,
@@ -70,7 +73,7 @@ impl Game {
         }
         v["match_id"] = json!(self.started_at.map(|_| &self.id));
         for s in v["seats"].as_array_mut().unwrap() {
-            for k in ["owner", "script", "priority"] {
+            for k in ["owner", "script", "source", "priority"] {
                 s.as_object_mut().unwrap().remove(k);
             }
         }
@@ -86,6 +89,38 @@ impl Game {
             || self
                 .start_at
                 .is_some_and(|t| t <= now() && (self.seats.len() >= 2 || self.fill_with_bots))
+    }
+}
+pub type Met = HashMap<i64, HashMap<i64, f64>>;
+/// The best opponents for a bot out of those that are free: close in Elo, since
+/// a foregone result says little, and not the ones it just played.
+fn opponents(
+    elo: f64,
+    met: Option<&HashMap<i64, f64>>,
+    free: Vec<(f64, Seat)>,
+    n: usize,
+) -> Vec<Seat> {
+    let mut free: Vec<_> = free
+        .into_iter()
+        .map(|(other, s)| {
+            let again = met.and_then(|m| m.get(&s.owner)).unwrap_or(&0.);
+            let cost = (other - elo).abs() + 150. * again + OsRng.gen_range(0. ..60.);
+            (cost, s)
+        })
+        .collect();
+    free.sort_by(|a, b| a.0.total_cmp(&b.0));
+    free.into_iter().take(n).map(|(_, s)| s).collect()
+}
+fn remember(met: &mut Met, seats: &[Seat]) {
+    for s in seats {
+        let m = met.entry(s.owner).or_default();
+        m.retain(|_, v| {
+            *v *= 0.7;
+            *v > 0.05
+        });
+        for other in seats.iter().filter(|o| o.owner != s.owner) {
+            *m.entry(other.owner).or_default() += 1.;
+        }
     }
 }
 impl Core {
@@ -307,6 +342,7 @@ impl Core {
             priority,
             telegraph,
             script,
+            source: None,
             declared,
         })
     }
@@ -409,6 +445,11 @@ impl Core {
         };
         Ok(Some(out))
     }
+    /// Leave the last free worker to a script check that is waiting for one.
+    fn keep_free(&self) -> bool {
+        let live = self.live.values().filter(|l| !l.done).count();
+        self.waiting > 0 && self.tests == 0 && live + 1 >= self.settings.max_matches
+    }
     fn next_game(&mut self) -> Result<Option<Game>> {
         if let Some(g) = self
             .games
@@ -440,12 +481,12 @@ impl Core {
             });
             return Ok(Some(Game::new(seats, "Telegraph")));
         }
-        if !self.settings.ladder || now() < self.ladder_next {
+        if !self.settings.ladder || now() < self.ladder_next || self.keep_free() {
             return Ok(None);
         }
         let mut seats = vec![];
         let mut candidates = self.db.prepare(
-            "select id,name,active_script,priority,max_games from accounts
+            "select id,name,active_script,priority,max_games,elo from accounts
              where not disabled and active_script is not null
              order by priority desc,last_game asc,random()",
         )?;
@@ -454,28 +495,33 @@ impl Core {
                 owner: r.get(0)?,
                 name: r.get(1)?,
                 script: r.get(2)?,
+                source: None,
                 priority: r.get(3)?,
                 class: "script".into(),
                 telegraph: false,
                 declared: Default::default(),
             };
-            Ok((seat, r.get::<_, usize>(4)?))
+            Ok((seat, r.get::<_, usize>(4)?, r.get::<_, f64>(5)?))
         })? {
-            let (s, max_games) = row?;
+            let (s, max_games, elo) = row?;
             let busy = self.entries(s.owner);
             if busy < max_games {
-                seats.push((busy, s))
+                seats.push((busy, elo, s))
             }
         }
         // Idle bots first; a bot in several matches fills up what is left.
-        seats.sort_by_key(|(busy, _)| *busy);
-        seats.truncate(8);
-        let mut seats: Vec<_> = seats.into_iter().map(|(_, s)| s).collect();
+        seats.sort_by_key(|(busy, ..)| *busy);
         if seats.len() < 2 {
             self.ladder_next = now() + 2;
             return Ok(None);
         }
-        seats.truncate(OsRng.gen_range(2..=seats.len()));
+        // The bot that waited longest gets the match; Elo decides who it meets.
+        let n = OsRng.gen_range(2..=seats.len().min(8));
+        let (_, elo, first) = seats.remove(0);
+        let free = seats.into_iter().map(|(_, elo, s)| (elo, s)).collect();
+        let mut seats = opponents(elo, self.met.get(&first.owner), free, n - 1);
+        seats.insert(0, first);
+        remember(&mut self.met, &seats);
         for s in &mut seats {
             s.declared = self.declared(s.owner)?;
         }
@@ -491,6 +537,7 @@ impl Core {
                     name: format!("House {}", g.seats.len() + 1),
                     telegraph: false,
                     script: None,
+                    source: None,
                     class: "script".into(),
                     priority: false,
                     declared: Default::default(),
@@ -509,15 +556,17 @@ impl Core {
             0
         };
         let mut seats = vec![];
-        for s in &g.seats {
+        for s in &mut g.seats {
+            let script = s
+                .script
+                .as_deref()
+                .map(|slot| self.source(s.owner, slot))
+                .transpose()?;
+            s.source = script.as_deref().map(hash);
             seats.push(SeatSetup {
                 name: s.name.clone(),
                 telegraph: s.telegraph,
-                script: s
-                    .script
-                    .as_deref()
-                    .map(|slot| self.source(s.owner, slot))
-                    .transpose()?,
+                script,
             });
         }
         let start = WorkerStart {
@@ -594,5 +643,39 @@ pub async fn schedule(app: App) {
             eprintln!("scheduler: {e:?}")
         }
         sleep(Duration::from_millis(250)).await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn seat(owner: i64) -> Seat {
+        Seat {
+            owner,
+            name: owner.to_string(),
+            class: "script".into(),
+            telegraph: false,
+            script: None,
+            source: None,
+            priority: false,
+            declared: Default::default(),
+        }
+    }
+    #[test]
+    fn opponents_are_close_and_change() {
+        let free = || [(1800., 1), (1290., 2), (1200., 3), (700., 4)].map(|(e, i)| (e, seat(i)));
+        let pick = |met: &Met, n| -> Vec<i64> {
+            let seats = opponents(1210., met.get(&9), free().to_vec(), n);
+            seats.iter().map(|s| s.owner).collect()
+        };
+        let mut met = Met::new();
+        assert_eq!(pick(&met, 2), [3, 2]);
+        remember(&mut met, &[seat(9), seat(3)]);
+        assert_eq!(pick(&met, 1), [2]);
+        // It fades, and nobody is ruled out for good.
+        for _ in 0..12 {
+            remember(&mut met, &[seat(9), seat(5)]);
+        }
+        assert_eq!(pick(&met, 1), [3]);
+        assert_eq!(pick(&met, 9).len(), 4);
     }
 }

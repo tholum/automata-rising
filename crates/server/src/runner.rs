@@ -103,7 +103,7 @@ impl Core {
         g.status = "finished".into();
         let tx = self.db.transaction()?;
         g.save(&tx)?;
-        rating::update(&tx, &g.seats, result)?;
+        rating::update(&tx, &g, result)?;
         for (i, s) in g.seats.iter().enumerate().filter(|(_, s)| s.owner != 0) {
             let won = result.winner as usize == i;
             let d = &s.declared;
@@ -419,6 +419,12 @@ impl Drop for TestSlot {
         self.0.lock().unwrap().tests -= 1
     }
 }
+struct Waiting(App);
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().waiting -= 1
+    }
+}
 async fn trial(worker: &Path, source: &str, start: Option<WorkerStart>) -> anyhow::Result<V> {
     let mut child = isolation::spawn(worker, start.is_none())?;
     // Checks and /test runs go flat out: give way to live matches on the same core.
@@ -584,6 +590,10 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
         })
     };
     // One test at a time. Others wait in line for a while before they are told to come back.
+    app.lock().unwrap().waiting += 1;
+    let waiting = Waiting(app.clone());
+    // An upload is a short check, so it can wait longer and still answer in a minute.
+    let patience = if slot.is_some() { 180 } else { 100 };
     let mut waits = 0;
     let worker = loop {
         {
@@ -595,12 +605,13 @@ async fn test(app: App, id: i64, source: &str, slot: Option<&str>, b: &V) -> Res
             }
         }
         waits += 1;
-        if waits > 100 {
+        if waits > patience {
             return fail(503, "All workers are busy. Try again shortly.");
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
     let _slot = TestSlot(app.clone());
+    drop(waiting);
     let out = timeout(
         Duration::from_secs(if slot.is_some() { 10 } else { 60 }),
         trial(&worker, source, start),
