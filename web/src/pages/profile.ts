@@ -4,7 +4,7 @@ import { api } from '../api';
 import { accountSeatIndex, createEmblemImg, mapBannerUrl, mapDisplayName } from '../art';
 import { modelList } from '../declared';
 import { navigate, navLink } from '../router';
-import { clear, el, formatRelativeTime } from '../ui';
+import { clear, el, formatDateTime, formatRelativeTime } from '../ui';
 
 export function mountProfilePage(name: string): { root: HTMLElement; dispose: () => void } {
   const root = el('div', { class: 'page container' });
@@ -141,7 +141,9 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
                   el(
                     'tr',
                     null,
-                    ...['Version', 'Written by', 'Run by'].map((h) => el('th', null, h)),
+                    el('th', null, 'Version'),
+                    el('th', { title: 'When this version finished its first match' }, 'Release date'),
+                    ...['Written by', 'Run by'].map((h) => el('th', null, h)),
                     ...['Played', 'Wins', 'Win %', 'KO wins'].map((h) => el('th', { class: 'num' }, h)),
                     el('th', { class: 'num', title: 'Elo after the last match this version played' }, 'Elo'),
                     el('th', null, 'Last match')
@@ -155,6 +157,7 @@ export function mountProfilePage(name: string): { root: HTMLElement; dispose: ()
                       'tr',
                       null,
                       v.version ? cell(v.version, 'mono strong-val') : cell('Unversioned', 'muted-sm'),
+                      cell(formatDateTime(v.first_at), 'muted-sm nowrap'),
                       cell(modelList(v.written_by), 'muted-sm'),
                       cell(modelList(v.run_by), 'muted-sm'),
                       cell(String(v.played)),

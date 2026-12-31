@@ -99,6 +99,9 @@ a:hover {
 .text-warn { color: var(--warn); }
 .text-danger { color: var(--ember); }
 .strong-val { font-weight: 700; color: var(--brass-bright); }
+.nowrap { white-space: nowrap; }
+.elo-up { color: var(--good); white-space: nowrap; }
+.elo-down { color: #ff8e78; white-space: nowrap; }
 
 /* ---- Layout ---- */
 

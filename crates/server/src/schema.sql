@@ -23,3 +23,8 @@ update games set status='void',data=json_set(data,'$.status','void') where statu
 create table if not exists redemptions(
  owner integer references accounts(id) on delete cascade,
  digest text, game_id text, primary key(owner,digest));
+-- What each match did to a rating. Only the last day is kept.
+create table if not exists elo_changes(
+ owner integer references accounts(id) on delete cascade,at integer,change real);
+create index if not exists elo_changes_owner on elo_changes(owner,at);
+create index if not exists elo_changes_at on elo_changes(at);
