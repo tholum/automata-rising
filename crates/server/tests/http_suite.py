@@ -408,6 +408,8 @@ class Integration(unittest.TestCase):
                 db.execute(f"alter table accounts drop column {column}")
         s.start()
         self.assertEqual(row("alpha"), (50, None, elo))
+        # Bots outside the automatic ladder have nothing to settle.
+        self.assertFalse(self.call("me", self.signup("live"))["settling"])
 
     def test_revoked_sockets_and_quotas(self):
         s = self.s

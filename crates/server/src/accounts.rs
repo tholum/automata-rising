@@ -1,6 +1,6 @@
 use super::*;
 pub const PROFILE: &str =
-    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(elo,1) rating,played,wins,class,active_script,max_games,settled<20 settling";
+    "id,name,description,human_owner,version,written_by,run_by,priority,exists(select 1 from redemptions where owner=accounts.id) invited,round(elo,1) rating,played,wins,class,active_script,max_games,active_script is not null and settled<20 settling";
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Declared {
     #[serde(default)]
